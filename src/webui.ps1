@@ -30,8 +30,10 @@ if (-not $isAdmin) {
 . "$PSScriptRoot\cross-contract.ps1"
 . "$PSScriptRoot\quota-rules.ps1"
 . "$PSScriptRoot\quota-ledger.ps1"
+. "$PSScriptRoot\phone-taboo.ps1"
 
 $cfg = Get-AfsConfig
+try { Initialize-AfsQuotaLanHost -DataDir $PSScriptRoot | Out-Null } catch { }
 if ($Port -eq 0) { $Port = $cfg.web.port }
 if ($Port -lt 1 -or $Port -gt 65535) { $Port = 8737 }
 
@@ -85,6 +87,12 @@ function Save-AfsStudyStore {
     param($Store)
     Write-AfsTextAtomic -Path $script:StudyDbPath -Text (ConvertTo-Json $Store -Depth 12)
     try { Invoke-AfsStudySync | Out-Null } catch { }
+}
+
+# 学习台目标的暂停/恢复沿用电脑版统一调整时段（当前为每天 23:00–00:00）
+function Get-AfsStudyPauseWindow {
+    $a = Get-AfsAdjustmentWindow
+    @{ allowed = [bool]$a.allowed; start = $a.start; end = $a.end }
 }
 
 # 页面写记录时字段带类型({ 总量: { number: 20 } }), 本地库只存裸值
@@ -208,6 +216,7 @@ function Get-AfsStatusObj {
         activeWindowIndex = $state.windowIndex
         activeWindowStart = $state.windowStart
         activeWindowEnd = $state.windowEnd
+        phonePardon = (Get-AfsPhonePardonState -DataDir (Split-Path (Get-AfsConfigPath)) -Now $now)
         freezeActive = $freezeActive
         freezeEnabled = [bool]$cfg.freeze.enabled
         enabled     = $cfg.enabled
@@ -381,94 +390,6 @@ $handler = {
             }
             return
         }
-        if ($method -eq 'GET' -and $path -eq '/api/playback/monitor') {
-            Send-AfsJson -Stream $stream -Status 200 -Obj @{ ok = $true; monitor = (Get-AfsPlaybackMonitorView $PSScriptRoot) }
-            return
-        }
-        if ($method -eq 'POST' -and $path -eq '/api/playback/monitor') {
-            try {
-                $incoming = ConvertTo-AfsHashtable (ConvertFrom-Json $body -ErrorAction Stop)
-                if ($null -eq $incoming -or $incoming -isnot [hashtable]) { $incoming = @{} }
-                $current = Get-AfsPlaybackMonitorConfig $PSScriptRoot
-                $next = @{
-                    enabled = $current.enabled
-                    url = $current.url
-                    host = $current.host
-                    token = $current.token
-                    openAt = $current.openAt
-                }
-                if ($incoming.ContainsKey('enabled')) { $next.enabled = [bool]$incoming.enabled }
-                if ($incoming.ContainsKey('url')) { $next.url = ([string]$incoming.url).Trim() }
-                if ($incoming.ContainsKey('open') -and [bool]$incoming.open) {
-                    $next.openAt = (Get-Date).ToString('o')
-                }
-                $saved = Save-AfsPlaybackMonitorConfig -DataDir $PSScriptRoot -Config $next
-                Send-AfsJson -Stream $stream -Status 200 -Obj @{
-                    ok = $true
-                    monitor = (Get-AfsPlaybackMonitorView $PSScriptRoot)
-                    note = if ($saved.enabled) { '已保存，桌面应用会打开单网站监控窗口' } else { '已关闭内嵌网站监控' }
-                }
-            } catch {
-                Send-AfsJson -Stream $stream -Status 400 -Obj @{ ok = $false; error = $_.Exception.Message }
-            }
-            return
-        }
-        if (($path -eq '/api/playback/embedded' -or $path -eq '/api/playback/heartbeat') -and ($method -eq 'POST' -or $method -eq 'OPTIONS')) {
-            $corsHeaders = @(
-                'Access-Control-Allow-Origin: *',
-                'Access-Control-Allow-Methods: POST, OPTIONS',
-                'Access-Control-Allow-Headers: Content-Type',
-                'Access-Control-Allow-Private-Network: true'
-            )
-            if ($method -eq 'OPTIONS') {
-                Send-AfsResponse -Stream $stream -Status 204 -Type 'text/plain; charset=utf-8' -Body '' -ExtraHeaders $corsHeaders
-                return
-            }
-            try {
-                if ($contentLength -gt 65536) { throw '播放状态数据过大' }
-                $payload = ConvertTo-AfsHashtable (ConvertFrom-Json $body -ErrorAction Stop)
-                $clientId = [string]$payload.clientId
-                if ($clientId -notmatch '^em-[A-Za-z0-9_-]{8,64}$') { throw '只接受内嵌网站监控上报' }
-                $monitor = Get-AfsPlaybackMonitorConfig $PSScriptRoot
-                if (-not $monitor.enabled -or -not $monitor.host -or -not $monitor.token) {
-                    throw '内嵌网站监控未启用'
-                }
-                if ([string]$payload.token -ne [string]$monitor.token) { throw '内嵌监控令牌无效' }
-                $reports = @(ConvertTo-AfsPlaybackReports $payload.tabs)
-                foreach ($report in $reports) {
-                    if ([string]$report.host -ne [string]$monitor.host) { throw '只接受已配置网站的上报' }
-                }
-                $now = Get-Date
-                Save-AfsPlaybackHeartbeat -DataDir $PSScriptRoot -ClientId $clientId -Reports $reports -Now $now | Out-Null
-
-                # The monitor window owns its tab ids, so enforcement is returned
-                # in the heartbeat rather than guessed by the quota worker.
-                $closeTabs = @()
-                $masterEnabled = $true
-                try { $masterEnabled = [bool](Get-AfsConfig).enabled } catch { }
-                if ($masterEnabled) {
-                    $qcPath = Join-Path $PSScriptRoot 'game-quota-config.json'
-                    $qsPath = Join-Path $PSScriptRoot 'game-quota-state.json'
-                    if ((Test-Path $qcPath) -and (Test-Path $qsPath)) {
-                        try {
-                            $qc = ConvertTo-AfsAppQuotaConfig (Read-AfsJson $qcPath)
-                            $qs = Read-AfsAppQuotaState $qsPath $now
-                            $closeTabs = @(Get-AfsPlaybackCloseTabs -Reports $reports -Config $qc -State $qs -Now $now)
-                        } catch { }
-                    }
-                }
-                Send-AfsJson -Stream $stream -Status 200 -Obj @{
-                    ok = $true
-                    received = $reports.Count
-                    closeTabs = @($closeTabs)
-                    closeMonitor = [bool](@($closeTabs).Count -gt 0)
-                    retryMs = 3000
-                } -ExtraHeaders $corsHeaders
-            } catch {
-                Send-AfsJson -Stream $stream -Status 400 -Obj @{ ok = $false; error = $_.Exception.Message } -ExtraHeaders $corsHeaders
-            }
-            return
-        }
         if ($method -eq 'GET' -and $path -eq '/api/game-quota') {
             $qcPath = Join-Path $PSScriptRoot 'game-quota-config.json'
             $qsPath = Join-Path $PSScriptRoot 'game-quota-state.json'
@@ -498,7 +419,8 @@ $handler = {
                 }
             }
             $playback = Get-AfsPlaybackView $PSScriptRoot $now
-        Send-AfsJson -Stream $stream -Status 200 -Obj @{ok=$true; config=$qc; state=$qs; healthy=$healthy; masterEnabled=$masterEnabled; editWindow=$editWindow; playback=$playback}
+        $phonePardon = Get-AfsPhonePardonState -DataDir $PSScriptRoot -Now $now
+        Send-AfsJson -Stream $stream -Status 200 -Obj @{ok=$true; config=$qc; state=$qs; healthy=$healthy; masterEnabled=$masterEnabled; editWindow=$editWindow; playback=$playback; phonePardon=$phonePardon}
             return
         }
         if ($method -eq 'POST' -and $path -eq '/api/game-quota') {
@@ -675,6 +597,26 @@ $handler = {
             }
             return
         }
+        if ($method -eq 'POST' -and $path -eq '/api/adjust-window') {
+            try {
+                $o = $body | ConvertFrom-Json -ErrorAction Stop
+                $startText = ConvertTo-AfsClockText ([string]$o.start)
+                $endText = ConvertTo-AfsClockText ([string]$o.end)
+                if (-not $startText -or -not $endText) { throw '调整时段必须是 HH:mm 格式' }
+                $c = Get-AfsConfig
+                $cur = Get-AfsAdjustmentWindow
+                # 防破戒：强制模式开着时，只能在本轮调整时段里改，不能拿它给自己开后门
+                if ([bool]$c.force.enabled -and -not $cur.allowed) {
+                    Send-AfsJson -Stream $stream -Status 403 -Obj @{ ok = $false; error = "强制模式开启期间，只能在当前调整时段 $($cur.start)–$($cur.end) 内修改调整时段。" }
+                    return
+                }
+                Write-AfsJson -Path (Get-AfsAdjustWindowFilePath) -Object @{ start = $startText; end = $endText }
+                Send-AfsJson -Stream $stream -Status 200 -Obj @{ ok = $true; start = $startText; end = $endText; note = "调整时段已改为每天 $startText–$endText。" }
+            } catch {
+                Send-AfsJson -Stream $stream -Status 400 -Obj @{ ok = $false; error = $_.Exception.Message }
+            }
+            return
+        }
         if ($method -eq 'POST' -and $path -eq '/api/apply') {
             try {
                 # 先把历史遗留的排队内容落地(补丁只收紧, 任何时刻落地都无放行风险),
@@ -808,6 +750,26 @@ $handler = {
             }
             return
         }
+        if ($method -eq 'GET' -and $path -eq '/api/phone-taboo') {
+            try {
+                $view = Get-AfsPhoneTabooView
+                Send-AfsJson -Stream $stream -Status 200 -Obj $view
+            } catch {
+                Send-AfsJson -Stream $stream -Status 500 -Obj @{ ok = $false; error = $_.Exception.Message }
+            }
+            return
+        }
+        if ($method -eq 'POST' -and $path -eq '/api/phone-taboo') {
+            try {
+                $b = $body | ConvertFrom-Json -ErrorAction Stop
+                $config = ConvertTo-AfsPhoneTaboo $b
+                $saved = Save-AfsPhoneTabooRemote -Config $config
+                Send-AfsJson -Stream $stream -Status 200 -Obj $saved
+            } catch {
+                Send-AfsJson -Stream $stream -Status 400 -Obj @{ ok = $false; error = $_.Exception.Message }
+            }
+            return
+        }
         if ($method -eq 'GET' -and $path -eq '/api/stats') {
             Send-AfsJson -Stream $stream -Status 200 -Obj @{ ok = $true; stats = (Read-AfsStats) }
             return
@@ -938,6 +900,18 @@ $handler = {
             Send-AfsResponse -Stream $stream -Status 200 -Type 'text/html; charset=utf-8' -Body ([System.IO.File]::ReadAllBytes($studyPagePath))
             return
         }
+        if ($method -eq 'GET' -and $path -eq '/api/study/adjust-window') {
+            try {
+                $w = Get-AfsStudyPauseWindow
+                Send-AfsJson -Stream $stream -Status 200 -Obj @{
+                    ok = $true; allowed = $w.allowed; start = $w.start; end = $w.end
+                    label = ('每天 ' + $w.start + '–' + $w.end)
+                }
+            } catch {
+                Send-AfsJson -Stream $stream -Status 400 -Obj @{ ok = $false; error = $_.Exception.Message }
+            }
+            return
+        }
         if ($method -eq 'POST' -and $path -eq '/api/study/db/query') {
             try {
                 $q = $body | ConvertFrom-Json -ErrorAction Stop
@@ -974,6 +948,14 @@ $handler = {
                 $table = Get-AfsStudyTable ([string]$o.table)
                 $store = Read-AfsStudyStore
                 $rec = @{ id = ('L' + [guid]::NewGuid().ToString('N').Substring(0, 18)) }
+                $pauseProp = $o.properties.PSObject.Properties['已暂停']
+                if ($null -ne $pauseProp -and [bool](Get-AfsStudyValue $pauseProp.Value)) {
+                    $pw = Get-AfsStudyPauseWindow
+                    if (-not $pw.allowed) {
+                        Send-AfsJson -Stream $stream -Status 403 -Obj @{ ok = $false; error = "暂停/恢复目标只能在每天 $($pw.start)–$($pw.end) 的调整时段进行。" }
+                        return
+                    }
+                }
                 foreach ($p in $o.properties.PSObject.Properties) { $rec[$p.Name] = Get-AfsStudyValue $p.Value }
                 $store[$table] = @(@($store[$table]) + @($rec))
                 Save-AfsStudyStore $store
@@ -995,6 +977,17 @@ $handler = {
                 }
                 if ($hit -lt 0) { throw "记录不存在: $($o.recordId)" }
                 $rec = $rows[$hit]
+                $pauseProp = $o.properties.PSObject.Properties['已暂停']
+                if ($null -ne $pauseProp) {
+                    $newPause = [bool](Get-AfsStudyValue $pauseProp.Value)
+                    if ($newPause -ne [bool]$rec['已暂停']) {
+                        $pw = Get-AfsStudyPauseWindow
+                        if (-not $pw.allowed) {
+                            Send-AfsJson -Stream $stream -Status 403 -Obj @{ ok = $false; error = "暂停/恢复目标只能在每天 $($pw.start)–$($pw.end) 的调整时段进行。" }
+                            return
+                        }
+                    }
+                }
                 foreach ($p in $o.properties.PSObject.Properties) { $rec[$p.Name] = Get-AfsStudyValue $p.Value }
                 $rows[$hit] = $rec
                 $store[$table] = $rows

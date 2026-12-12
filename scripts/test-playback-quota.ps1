@@ -9,18 +9,37 @@ $now = [datetime]'2026-11-25T12:00:00'
 $tmp = Join-Path $env:TEMP ('afs-playback-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
-    $client = 'em-monitor-test01'
+    $client = 'desktop-browser'
     Save-AfsPlaybackHeartbeat -DataDir $tmp -ClientId $client -Now $now -Reports @(
-        @{tabId=11; host='www.youtube.com'; title='Background video'; playing=$true; background=$true}
-        @{tabId=12; host='www.bilibili.com'; title='Foreground video'; playing=$true; background=$false}
+        @{tabId=0; host='www.youtube.com'; title='Background video'; playing=$true; background=$true; source='tab'; browser='Chrome'; profile='Default'}
+        @{tabId=0; host='www.bilibili.com'; title='Foreground video'; playing=$true; background=$false; source='window'; browser='Chrome'; profile='Default'}
         @{tabId=13; host='not a host'; title='Ignored'; playing=$true; background=$true}
-    ) | Out-Null
+    ) -Meta @{
+        source='chrome-edge'
+        browserRunning=$true
+        browserAudible=$true
+        browsers=@(@{browser='Chrome';profile='Default';processId=1234;audible=$true;resolved=$true})
+        unresolved=@()
+    } | Out-Null
 
     $snapshot = Get-AfsPlaybackSnapshot $tmp $now
-    Assert ($snapshot.connected) 'A fresh monitor heartbeat must be connected'
+    Assert ($snapshot.connected) 'A fresh browser heartbeat must be connected'
+    Assert ($snapshot.source -eq 'chrome-edge') 'Browser playback source must be preserved'
+    Assert ($snapshot.browserRunning -and $snapshot.browserAudible) 'Browser running/audible metadata must be preserved'
+    Assert (@($snapshot.browsers).Count -eq 1 -and $snapshot.browsers[0].browser -eq 'Chrome') 'Browser profile metadata missing'
     Assert (@($snapshot.active).Count -eq 2) 'Invalid hosts must be dropped'
     Assert (@($snapshot.backgroundHosts) -contains 'www.youtube.com') 'Background playback host missing'
     Assert (@($snapshot.backgroundHosts) -notcontains 'www.bilibili.com') 'Foreground playback must not be reported as background'
+    $youtubeActive = @($snapshot.active | Where-Object { $_.host -eq 'www.youtube.com' })[0]
+    Assert (@($youtubeActive.sources) -contains 'tab' -and @($youtubeActive.browsers) -contains 'Chrome') 'Aggregated playback must retain its detection source'
+    $convertedReports = @(ConvertTo-AfsPlaybackReports @(
+        @{host='youtube.com';playing=$true;background=$true;source='history';browser='Edge';profile='Profile 1'}
+    ))
+    Assert ($convertedReports[0].source -eq 'history' -and $convertedReports[0].browser -eq 'Edge') 'Per-tab browser metadata must be preserved'
+    Assert (@((Get-AfsPlaybackSnapshot $tmp $now).active).Count -eq 2) 'Repeated snapshots must remain stable'
+    Assert (Test-AfsBrowserDomainMatch 'm.youtube.com' 'youtube.com') 'Subdomain playback must match the configured domain'
+    Assert (Test-AfsBrowserDomainMatch 'youtube.com' 'www.youtube.com') 'Optional www domain must match the bare host'
+    Assert (-not (Test-AfsBrowserDomainMatch 'notyoutube.com' 'youtube.com')) 'Suffix tricks must not match a configured domain'
 
     $cfg = ConvertTo-AfsAppQuotaConfig @{enabled=$true; rules=@(
         @{type='website';name='youtube.com';dailyMinutes=10;days=@(1..7)}
@@ -66,25 +85,26 @@ try {
     Assert ($view.todaySeconds -eq 12.5) 'Today playback total must be persisted'
     Assert (@($view.hosts).Count -eq 1 -and $view.hosts[0].host -eq 'www.youtube.com') 'Host totals must be persisted'
     Assert (@($view.days).Count -eq 7) 'Trend must expose seven quota days'
+    Assert ($view.source -eq 'chrome-edge') 'Playback view must expose the browser source'
 
     Save-AfsPlaybackHeartbeat -DataDir $tmp -ClientId $client -Now $now.AddSeconds(-60) -Reports @(
         @{tabId=21; host='youtube.com'; title='Stale'; playing=$true; background=$true}
     ) | Out-Null
     $stale = Get-AfsPlaybackSnapshot $tmp $now
-    Assert (-not $stale.connected) 'A stale monitor heartbeat must not stay connected'
+    Assert (-not $stale.connected) 'A stale browser heartbeat must not stay connected'
     Assert (@($stale.active).Count -eq 0) 'Stale playback must not be charged'
 
-    $state.targets['website:youtube.com'] = 600
-    $state = Update-AfsAppQuotaState $state $cfg $now
-    $closeTabs = @(Get-AfsPlaybackCloseTabs -Reports @(
-        @{tabId=31; host='m.youtube.com'; playing=$true; background=$true}
-        @{tabId=32; host='bilibili.com'; playing=$true; background=$true}
-    ) -Config $cfg -State $state -Now $now)
-    Assert ($closeTabs.Count -eq 1 -and $closeTabs[0] -eq 31) 'Exhausted background tabs must be selected for closing'
-    $closeOff = @(Get-AfsPlaybackCloseTabs -Reports @(
-        @{tabId=33; host='m.youtube.com'; playing=$true; background=$true}
-    ) -Config $offCfg -State $state -Now $now)
-    Assert ($closeOff.Count -eq 0) 'Switch off must not close background playback tabs'
+    Save-AfsPlaybackHeartbeat -DataDir $tmp -ClientId $client -Now $now -Reports @() -Meta @{
+        source='chrome-edge'
+        browserRunning=$true
+        browserAudible=$true
+        browsers=@(@{browser='Edge';profile='Default';processId=4321;audible=$true;resolved=$false})
+        unresolved=@(@{browser='Edge';profile='Default';processId=4321})
+    } | Out-Null
+    $unresolvedView = Get-AfsPlaybackView $tmp $now
+    Assert ($unresolvedView.browserAudible) 'Audible browser without a mapped tab must stay visible'
+    Assert (@($unresolvedView.unresolved).Count -eq 1) 'Unresolved browser audio must be exposed to the UI'
+    Assert (@($unresolvedView.active).Count -eq 0) 'Unresolved browser audio must not be charged to a website'
 
     $workerDir = Join-Path $env:TEMP ('afs-playback-worker-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $workerDir -Force | Out-Null
@@ -113,7 +133,7 @@ try {
         Remove-Item -LiteralPath $workerDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    'PASS: background playback quota, de-duplication, history and close enforcement'
+    'PASS: browser playback detection metadata, quota de-duplication and history'
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

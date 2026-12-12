@@ -149,7 +149,7 @@ def local_view():
 
     goals = []
     for g in store.get("goals") or []:
-        if g.get("已归档") or g.get("示例数据"):
+        if g.get("已归档") or g.get("已暂停") or g.get("示例数据"):
             continue
         gid = str(g.get("目标ID") or "")
         name = str(g.get("目标名称") or "")
@@ -224,7 +224,7 @@ def main() -> int:
             goals_raw, logs_raw = local
         elif ledger is not None:
             src = "hub"
-            goals_raw = [g for g in ledger.get("goals", []) if not g.get("archived")]
+            goals_raw = [g for g in ledger.get("goals", []) if not g.get("archived") and not g.get("paused")]
             logs_raw = ledger.get("recs") or []
         else:
             # 本地库和台账都拿不到 -> fail-open，交给外层 except 输出 error

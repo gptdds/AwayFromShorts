@@ -195,8 +195,11 @@ const markers = [
   ["信息架构: 时间限额一级入口", /data-tab="quota"[^>]*>[\s\S]{0,80}时间限额/],
   ["信息架构: 时间限额独立面板", /id="panel-quota"/],
   ["信息架构: 不另设后台播放统计卡片", /id="playbackCard"|id="playbackToday"|id="playbackTrend"|id="playbackHosts"|function playbackKpi\(/, true],
-  ["信息架构: 网页不再包含桌面端后台播放入口", /playbackLimitEnabled|appendQuotaPlaybackControl|playbackMonitorUrl|其中后台播放|单网站监控/, true],
-  ["信息架构: 网址格子的监控挂载点", /row\.dataset\.quotaRuleId = quotaRuleId\(rule\)/],
+  ["信息架构: 网页不再包含单站监控入口", /playbackLimitEnabled|appendQuotaPlaybackControl|playbackMonitorUrl|其中后台播放|单站监控|toggleQuotaPlaybackMonitor|data-quota-playback-action/, true],
+  ["信息架构: 网站格子显示浏览器播放状态", /data-quota-playback-status/],
+  ["信息架构: 后台播放计入限额开关", /id="quotaPlaybackEnabled"/],
+  ["信息架构: 后台播放统计随额度刷新", /function renderQuotaPlayback/],
+  ["信息架构: 网址格子的播放状态挂载点", /row\.dataset\.quotaRuleId = quotaRuleId\(rule\)/],
   ["后台播放: 不另设分钟额度", /id="playbackLimitMinutes"/, true],
   ["信息架构: 网站与冻结应用并入冻结时段", /class="window-scope-grid"/],
   ["信息架构: 时段名单计数取并集", /function windowUnionCount\(field\)/],
@@ -239,6 +242,7 @@ try {
   const ui = fs.readFileSync(uiFile, "utf8");
   const engine = fs.readFileSync(engineFile, "utf8");
   const quota = fs.readFileSync(path.join(__dirname, "..", "src", "quota-rules.ps1"), "utf8");
+  const browser = fs.readFileSync(path.join(__dirname, "..", "src", "browser-playback.ps1"), "utf8");
   const game = fs.readFileSync(path.join(__dirname, "..", "src", "game-quota.ps1"), "utf8");
   const quotaTask = fs.readFileSync(path.join(__dirname, "..", "src", "register-game-quota-task.ps1"), "utf8");
   const webTask = fs.readFileSync(path.join(__dirname, "..", "src", "register-webui-task.ps1"), "utf8");
@@ -251,13 +255,14 @@ try {
     ["后端: 限额星期生效判定", /function Test-AfsQuotaRuleActive/, quota],
     ["后端: 额度累计只处理当天星期", /\$activeRules = @\(\$Config\.rules \| Where-Object \{ Test-AfsQuotaRuleActive \$_ \$Now \}\)/, quota],
     ["后端: 后台播放心跳存储", /function Save-AfsPlaybackHeartbeat/, quota],
-    ["后端: 内嵌监控配置", /function Save-AfsPlaybackMonitorConfig/, quota],
-    ["后端: 内嵌监控令牌校验", /内嵌监控令牌无效/, ui],
+    ["后端: 只读浏览器播放检测", /function Get-AfsBrowserPlaybackSnapshot/, browser],
+    ["后端: 浏览器检测写入额度心跳", /function Update-AfsBrowserPlaybackHeartbeat/, quota],
+    ["后端: 浏览器运行与音频元信息", /browserAudible = \[bool\]\$Meta\.browserAudible/, quota],
+    ["后端: 额度线程定期采样浏览器", /Update-AfsBrowserPlaybackHeartbeat -DataDir \$DataDir -Rules \$config\.rules/, game],
     ["后端: 后台播放按规则去重计时", /\[string\[\]\]\$BackgroundPlaybackIds/, quota],
     ["后端: 后台播放计入限额开关", /playback=@\{enabled=\$playbackEnabled\}/, quota],
     ["后端: 关闭后停止后台计时", /\$playback=@\(\)[\s\S]{0,120}\$Config\.playback\.enabled/, quota],
     ["后端: 后台播放历史与趋势", /function Get-AfsPlaybackView/, quota],
-    ["后端: 播放用尽关闭标签页", /function Get-AfsPlaybackCloseTabs/, quota],
     ["后端: 额度用尽关闭按当天星期过滤", /Test-AfsQuotaRuleActive \$_ \$now/, game],
     ["后端: 限额编辑复用统一调整时段", /Get-AfsAdjustmentWindow -Now \$Now/, quota],
     ["升级: 限额任务先停旧实例", /Stop-ScheduledTask -TaskName \$taskName[\s\S]{0,180}Register-ScheduledTask/, quotaTask],
@@ -320,6 +325,8 @@ try {
     ["后端: 学习联动关闭后立即生效", /学习联动已保存并立即生效/, ui],
   ];
   backend.forEach(([name, re, src]) => rep(name, re.test(src)));
+  rep("后端: 单站监控 API 已移除", !/\/api\/playback\/(?:monitor|embedded)/.test(ui));
+  rep("后端: 播放用尽关闭标签页已移除", !/function Get-AfsPlaybackCloseTabs/.test(quota));
 } catch (e) { rep("读取后端脚本", false, "- " + e.message); }
 
 /* ---------- 3. 已移除功能不得回退 ---------- */

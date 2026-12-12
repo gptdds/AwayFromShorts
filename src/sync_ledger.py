@@ -23,7 +23,8 @@ STORE = os.environ.get('AFS_STUDY_DB', os.path.join(HERE, 'study-db.json'))
 STATE = os.path.join(os.path.dirname(STORE), 'ledger-sync-state.json')
 LEDGER_FILE = 'checkin-ledger.json'
 GOAL_FIELDS = {'name': '目标名称', 'unit': '单位', 'total': '总量',
-               'base': '已完成量', 'due': '截止日', 'archived': '已归档'}
+               'base': '已完成量', 'due': '截止日', 'archived': '已归档',
+               'paused': '已暂停'}
 REC_FIELDS = {'goalId': '目标ID', 'date': '日期', 'amount': '完成量', 'ts': '时间戳'}
 
 def read_json(path, default=None):
@@ -131,6 +132,9 @@ def merge_rows(local, remote, base):
             for field, value in l.items():
                 if value != b.get(field):
                     merged[field] = value
+            # 手机端台账不认识 paused 时可能整字段丢回，这里保住本地暂停状态
+            if 'paused' in l and 'paused' not in merged:
+                merged['paused'] = l['paused']
             out.append(merged)
     return out
 

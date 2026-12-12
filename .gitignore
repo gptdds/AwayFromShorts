@@ -49,3 +49,5 @@ playback-monitor.json*
 # 本地运行态与临时输出
 $null
 .tmp
+
+adjust-window.json

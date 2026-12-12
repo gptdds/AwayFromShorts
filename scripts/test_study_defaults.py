@@ -30,6 +30,37 @@ class StudyDefaultsTest(unittest.TestCase):
                 self.assertEqual(result['pending'], 1)
                 self.assertEqual(store['logs'], [])
 
+    def test_paused_goal_is_skipped_by_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = {'goals': [
+                {'目标ID': 'g1', '目标名称': '上班', '总量': 100, '每日默认量': 5, '截止日': '', '已暂停': True},
+                {'目标ID': 'g2', '目标名称': '正常', '总量': 100, '每日默认量': 6, '截止日': ''},
+            ], 'logs': []}
+            pathlib.Path(folder, 'study-db.json').write_text(json.dumps(store), encoding='utf-8')
+            with patch.object(study, 'HERE', folder), patch.object(study, 'FLAG', str(pathlib.Path(folder, 'study.flag'))), patch.object(study, 'fetch_ledger', return_value=None):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    study.main()
+                result = json.loads(out.getvalue())
+                self.assertEqual([g['id'] for g in result['goals']], ['g2'])
+                self.assertEqual(result['active'], 1)
+                self.assertEqual(result['pending'], 1)
+
+    def test_all_paused_means_gate_done(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = {'goals': [
+                {'目标ID': 'g1', '目标名称': '上班', '总量': 100, '每日默认量': 5, '截止日': '', '已暂停': True},
+            ], 'logs': []}
+            pathlib.Path(folder, 'study-db.json').write_text(json.dumps(store), encoding='utf-8')
+            with patch.object(study, 'HERE', folder), patch.object(study, 'FLAG', str(pathlib.Path(folder, 'study.flag'))), patch.object(study, 'fetch_ledger', return_value=None):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    study.main()
+                result = json.loads(out.getvalue())
+                self.assertEqual(result['active'], 0)
+                self.assertEqual(result['pending'], 0)
+                self.assertTrue(result['allDone'])
+
 
 if __name__ == '__main__':
     unittest.main()

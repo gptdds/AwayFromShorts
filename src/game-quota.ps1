@@ -93,26 +93,10 @@ function Get-AfsQuotaBrowserHost {
 
 if ($LibraryOnly) { return }
 
-# Start the LAN quota endpoint as a child of this task instead of registering a
-# second scheduled task: Register-ScheduledTask needs admin, and this task
-# already runs elevated, so the child inherits the rights needed for the
-# firewall rule. The child exits immediately when the port is already taken,
-# so the 1-minute repetition of this task cannot stack up instances.
-$lanScript = Join-Path $PSScriptRoot 'quota-lan.ps1'
-if (Test-Path -LiteralPath $lanScript) {
-    try {
-        $lanCfg = Get-AfsQuotaLanConfig $DataDir
-        if ($lanCfg.enabled -and $lanCfg.token) {
-            $inUse = $false
-            try { $inUse = @(Get-NetTCPConnection -LocalPort ([int]$lanCfg.port) -State Listen -ErrorAction SilentlyContinue).Count -gt 0 } catch { }
-            if (-not $inUse) {
-                Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $lanScript + '"')
-                ) | Out-Null
-            }
-        }
-    } catch { }
-}
+# Start the LAN quota endpoint as a child of this elevated task. The helper
+# also replaces a stale listener left by an older build, otherwise an upgrade
+# would keep serving the old payload parser until the next reboot.
+try { Initialize-AfsQuotaLanHost -DataDir $DataDir | Out-Null } catch { }
 
 $configFile = Join-Path $DataDir 'game-quota-config.json'
 $stateFile = Join-Path $DataDir 'game-quota-state.json'
@@ -138,6 +122,10 @@ try {
     $playbackHistory = Read-AfsPlaybackHistory -DataDir $DataDir
     $lastPlaybackHistoryWrite = -99.0
     $playbackHistoryDirty = $false
+    # The browser probe is read-only and samples less often than the 1s quota
+    # tick because UI Automation + History snapshots are comparatively costly.
+    $browserPlaybackPrevious = @{}
+    $lastBrowserPlaybackRead = -99.0
     while ($true) {
         $tick = $watch.Elapsed.TotalSeconds
         $elapsed = $tick - $lastTick
@@ -149,6 +137,8 @@ try {
         # 保留已用量，重新打开总开关后从原来的剩余时间继续。
         try { $masterEnabled = [bool](Get-AfsConfig).enabled } catch { }
         $quotaEnabled = $masterEnabled -and [bool]$config.enabled
+        $phonePardon = Get-AfsPhonePardonState -DataDir $DataDir -Now $now
+        $pardonActive = [bool]$phonePardon.active
         if ($null -eq $state) { $state = Read-AfsAppQuotaState $stateFile $now }
         if (($tick - $lastSharedRead) -ge 2) {
             $lastSharedRead = $tick
@@ -156,6 +146,12 @@ try {
         }
         if (-not $quotaEnabled) { $foregroundIds = @() }
         $activeRules = @($config.rules | Where-Object { Test-AfsQuotaRuleActive $_ $now })
+        if (($tick - $lastBrowserPlaybackRead) -ge 2) {
+            $lastBrowserPlaybackRead = $tick
+            $browserPlayback = Update-AfsBrowserPlaybackHeartbeat -DataDir $DataDir -Rules $config.rules `
+                -Previous $browserPlaybackPrevious -Now $now
+            $browserPlaybackPrevious = $browserPlayback.previous
+        }
         $playbackSnapshot = Get-AfsPlaybackSnapshot $DataDir $now
         $playbackIds = @()
         $playbackRuleHosts = @{}
@@ -192,7 +188,9 @@ try {
         $failed = @()
         $exhaustedRules = @($activeRules | Where-Object { $state.apps[$_.id].exhausted })
         $exhaustedApps = @($exhaustedRules | Where-Object { $_.type -in @('games','steam','valorant','process') -or $_.processes })
-        if ($quotaEnabled -and $exhaustedApps.Count -gt 0) {
+        # 赦免卡只暂停“限额用尽后关程序/关网页”的执行；计时仍然继续，
+        # 这样赦免结束时剩余额度反映真实使用量，不会凭空多出一份时间。
+        if ($quotaEnabled -and -not $pardonActive -and $exhaustedApps.Count -gt 0) {
             # Fetch executable paths in one OS query instead of opening every
             # process individually (slow for protected/elevated processes).
             $sessionId = (Get-Process -Id $PID).SessionId
@@ -213,7 +211,7 @@ try {
                 if ($proc.ProcessName -in @('chrome','msedge','brave','vivaldi') -and
                     @($activeRules | Where-Object { $_.type -eq 'website' -or $_.websites }).Count) {
                     $websiteHost = Get-AfsQuotaBrowserHost $hwnd
-                    if (@(Get-AfsQuotaWebsiteMatches $websiteHost $exhaustedRules).Count) {
+                    if (-not $pardonActive -and @(Get-AfsQuotaWebsiteMatches $websiteHost $exhaustedRules).Count) {
                         try {
                             Add-Type -AssemblyName System.Windows.Forms
                             if ((Get-AfsQuotaBrowserHost $hwnd) -eq $websiteHost -and

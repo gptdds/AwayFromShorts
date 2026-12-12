@@ -36,6 +36,7 @@ if (Test-Path -LiteralPath $corePath) {
     if ($versionMatch.Success) { $script:AFS_VERSION = $versionMatch.Groups[1].Value }
 }
 . (Join-Path $here 'cross-contract.ps1')
+. (Join-Path $here 'phone-taboo.ps1')
 
 function Write-Log {
     param([string]$Level, [string]$Msg)
@@ -177,6 +178,7 @@ try {
     } else {
         [pscustomobject]@{ rev = 0; updated = ''; pc = $null; phone = $null }
     }
+    try { Update-AfsPhoneTabooCacheFromHub -Hub $hub | Out-Null } catch { }
 
     # 顺路缓存 phone-activity.json 给面板显示（中心仓库的"拿取"侧）
     try {

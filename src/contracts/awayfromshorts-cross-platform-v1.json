@@ -95,6 +95,21 @@
       ]
     },
     {
+      "id": "penalty.taboo",
+      "version": 1,
+      "support": {
+        "pc": true,
+        "phone": true
+      },
+      "requires": [
+        "tabooItems",
+        "penaltyRevision",
+        "penaltyMinutes",
+        "penaltyFreeze",
+        "penaltyQuota"
+      ]
+    },
+    {
       "id": "checkin.ledger",
       "version": 1,
       "support": {

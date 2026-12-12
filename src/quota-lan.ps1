@@ -150,6 +150,48 @@ function Read-LanQuotaReport {
     }
 }
 
+function Read-LanPardonReport {
+    param($Obj, [datetime]$Now)
+    if ($null -eq $Obj) {
+        return @{ active = $false; kind = 'day'; startAt = 0L; until = 0L }
+    }
+    $kind = ([string]$Obj.kind).Trim().ToLowerInvariant()
+    if (-not $kind) { $kind = 'day' }
+    $activeFlag = $false
+    if ($null -ne $Obj.active) {
+        if ($Obj.active -is [bool]) { $activeFlag = [bool]$Obj.active }
+        else { $activeFlag = ([string]$Obj.active).Trim().ToLowerInvariant() -eq 'true' }
+    }
+    $startAt = 0L
+    $until = 0L
+    if ($null -ne $Obj.startAt) { [void][long]::TryParse([string]$Obj.startAt, [ref]$startAt) }
+    if ($null -ne $Obj.until) { [void][long]::TryParse([string]$Obj.until, [ref]$until) }
+    if (-not $activeFlag) {
+        return @{ active = $false; kind = $kind; startAt = $startAt; until = $until }
+    }
+    if ($kind -ne 'day' -or $startAt -le 0 -or $until -le $startAt) { return $null }
+    if (($until - $startAt) -gt (25L * 60L * 60L * 1000L)) { return $null }
+    $nowMs = ([DateTimeOffset]$Now.ToUniversalTime()).ToUnixTimeMilliseconds()
+    if ($startAt -gt ($nowMs + 10L * 60L * 1000L)) { return $null }
+    @{
+        active = ($until -gt $nowMs)
+        kind = 'day'
+        startAt = $startAt
+        until = $until
+    }
+}
+
+function Invoke-LanScheduleRefresh {
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'schtasks.exe'
+        $psi.Arguments = '/Run /TN "AwayFromShorts"'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        [void][System.Diagnostics.Process]::Start($psi)
+    } catch { }
+}
+
 function Get-LanAddresses {
     try {
         @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
@@ -169,6 +211,13 @@ $listener = $null
 try {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $port)
     $listener.Start()
+    try {
+        Write-AfsJson -Path (Get-AfsQuotaLanRuntimePath $DataDir) -Object @{
+            pid = $PID
+            port = $port
+            startedAt = (Get-Date).ToString('o')
+        }
+    } catch { }
 } catch {
     Write-LanLog 'WARN' ("port $port busy, another instance is probably running")
     exit 0
@@ -200,6 +249,9 @@ $lastPoolWrite = @{}
 $lastPoolUsed = @{}
 $lastConfigCheck = Get-Date
 $lastEnabled = $true
+$lastPardonCheck = Get-Date
+$lastPardonActive = $false
+$lastPardonUntil = 0L
 while ($true) {
     $pending = $false
     try { $pending = $listener.Pending() } catch { break }
@@ -217,6 +269,19 @@ while ($true) {
                 Write-LanLog 'INFO' 'disabled in config, stopping'
                 break
             }
+        }
+        if (($nowCheck - $lastPardonCheck).TotalSeconds -ge 2) {
+            $lastPardonCheck = $nowCheck
+            try {
+                $livePardon = Get-AfsPhonePardonState -DataDir $DataDir -Now $nowCheck
+                $pardonActiveNow = [bool]$livePardon.active
+                $pardonUntilNow = [long]$livePardon.until
+                if ($pardonActiveNow -ne $lastPardonActive -or $pardonUntilNow -ne $lastPardonUntil) {
+                    $lastPardonActive = $pardonActiveNow
+                    $lastPardonUntil = $pardonUntilNow
+                    Invoke-LanScheduleRefresh
+                }
+            } catch { }
         }
         continue
     }
@@ -239,9 +304,17 @@ while ($true) {
         $now = Get-Date
         if ($req.method -eq 'POST') {
             $reports = @()
+            $cells = $null
+            $pardonSeen = $false
+            $pardonReport = $null
             if ($req.body) {
                 try {
                     $o = $req.body | ConvertFrom-Json -ErrorAction Stop
+                    if ($null -ne $o.cells) { $cells = @($o.cells) }
+                    if ($o.PSObject.Properties.Name -contains 'pardon') {
+                        $pardonSeen = $true
+                        $pardonReport = Read-LanPardonReport -Obj $o.pardon -Now $now
+                    }
                     if ($null -ne $o.pools) {
                         foreach ($p in @($o.pools)) {
                             $report = Read-LanQuotaReport $p
@@ -253,6 +326,13 @@ while ($true) {
                         if ($null -ne $legacy) { $reports += $legacy }
                     }
                 } catch { }
+            }
+            if ($pardonSeen -and $null -ne $pardonReport) {
+                try {
+                    Save-AfsPhonePardonState -DataDir $DataDir -Now $now `
+                        -Active ([bool]$pardonReport.active) -Kind ([string]$pardonReport.kind) `
+                        -StartAt ([long]$pardonReport.startAt) -Until ([long]$pardonReport.until) | Out-Null
+                } catch { Write-LanLog 'WARN' ('pardon write failed: ' + $_.Exception.Message) }
             }
             if ($reports.Count -gt 0) {
                 $sharedRules = @(Get-AfsQuotaSharedRules $DataDir)
@@ -288,6 +368,9 @@ while ($true) {
                 }
                 if ($writeReports.Count -gt 0) { Write-AfsQuotaLanPools -DataDir $DataDir -Now $now -Reports $writeReports }
             }
+            if ($null -ne $cells) {
+                try { Write-AfsQuotaLanCells -DataDir $DataDir -Now $now -Cells $cells } catch { Write-LanLog 'WARN' ('cells write failed: ' + $_.Exception.Message) }
+            }
         }
         $view = Get-AfsQuotaPoolView -DataDir $DataDir -Now $now
         Send-LanJson -Stream $req.stream -Status 200 -Obj $view
@@ -298,3 +381,10 @@ while ($true) {
     }
 }
 $listener.Stop()
+try {
+    $runtimePath = Get-AfsQuotaLanRuntimePath $DataDir
+    if (Test-Path -LiteralPath $runtimePath) {
+        $runtime = Read-AfsJson -Path $runtimePath
+        if ([string]$runtime.pid -eq [string]$PID) { Remove-Item -LiteralPath $runtimePath -Force -ErrorAction SilentlyContinue }
+    }
+} catch { }

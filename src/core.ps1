@@ -41,6 +41,108 @@ function Get-AfsQuotaDaySeconds {
     [Math]::Max(0.0, ($Now - (Get-AfsQuotaDayStart $Now)).TotalSeconds)
 }
 
+$script:AFS_PHONE_PARDON_FILE = 'phone-pardon-state.json'
+
+function Get-AfsPhonePardonPath {
+    param([string]$DataDir)
+    if (-not $DataDir) { $DataDir = Split-Path (Get-AfsConfigPath) }
+    Join-Path $DataDir $script:AFS_PHONE_PARDON_FILE
+}
+
+# The phone publishes its active pardon over the authenticated LAN quota
+# channel. This file is intentionally independent from the quota ledger date:
+# a 24-hour pardon must survive the 08:00 quota-day rollover.
+function Get-AfsPhonePardonState {
+    param([string]$DataDir, [datetime]$Now = (Get-Date))
+    $empty = @{
+        active = $false
+        kind = ''
+        startAt = 0L
+        until = 0L
+        receivedAt = ''
+        reason = 'none'
+    }
+    $path = Get-AfsPhonePardonPath -DataDir $DataDir
+    if (-not (Test-Path -LiteralPath $path)) { return $empty }
+    try {
+        $raw = Read-AfsJson -Path $path
+        $kind = ([string]$raw.kind).Trim().ToLowerInvariant()
+        $startAt = 0L
+        $until = 0L
+        if ($raw.ContainsKey('startAt')) { [void][long]::TryParse([string]$raw.startAt, [ref]$startAt) }
+        if ($raw.ContainsKey('until')) { [void][long]::TryParse([string]$raw.until, [ref]$until) }
+        $activeFlag = $true
+        if ($raw.ContainsKey('active')) {
+            if ($raw.active -is [bool]) { $activeFlag = [bool]$raw.active }
+            else { $activeFlag = ([string]$raw.active).Trim().ToLowerInvariant() -eq 'true' }
+        }
+        $receivedAt = ''
+        if ($raw.ContainsKey('receivedAt')) { $receivedAt = [string]$raw.receivedAt }
+        if ($kind -ne 'day' -or $startAt -le 0 -or $until -le $startAt) {
+            $empty.receivedAt = $receivedAt
+            $empty.reason = 'invalid'
+            return $empty
+        }
+        # A day card is exactly 24 hours. Leave a small margin for clock skew,
+        # but never trust a file that grants an arbitrarily long pardon.
+        if (($until - $startAt) -gt (25L * 60L * 60L * 1000L)) {
+            $empty.receivedAt = $receivedAt
+            $empty.reason = 'invalid-duration'
+            return $empty
+        }
+        $nowMs = ([DateTimeOffset]$Now.ToUniversalTime()).ToUnixTimeMilliseconds()
+        if ($startAt -gt ($nowMs + 10L * 60L * 1000L)) {
+            $empty.receivedAt = $receivedAt
+            $empty.reason = 'not-started'
+            return $empty
+        }
+        if (-not $activeFlag -or $until -le $nowMs) {
+            $empty.receivedAt = $receivedAt
+            $empty.reason = 'expired'
+            return $empty
+        }
+        @{
+            active = $true
+            kind = 'day'
+            startAt = $startAt
+            until = $until
+            receivedAt = $receivedAt
+            reason = 'active'
+        }
+    } catch {
+        $empty.reason = 'unreadable'
+        $empty
+    }
+}
+
+function Save-AfsPhonePardonState {
+    param(
+        [string]$DataDir,
+        [bool]$Active,
+        [string]$Kind = 'day',
+        [long]$StartAt = 0L,
+        [long]$Until = 0L,
+        [datetime]$Now = (Get-Date)
+    )
+    $path = Get-AfsPhonePardonPath -DataDir $DataDir
+    $current = Get-AfsPhonePardonState -DataDir $DataDir -Now $Now
+    if (-not $Active -and -not (Test-Path -LiteralPath $path)) { return $current }
+    if ([bool]$current.active -eq $Active -and
+        [string]$current.kind -eq $Kind -and
+        [long]$current.startAt -eq $StartAt -and
+        [long]$current.until -eq $Until) {
+        return $current
+    }
+    Write-AfsJson -Path $path -Object @{
+        active = $Active
+        kind = $Kind
+        startAt = $StartAt
+        until = $Until
+        receivedAt = $Now.ToString('o')
+    }
+    Get-AfsPhonePardonState -DataDir $DataDir -Now $Now
+}
+
 function Get-AfsConfigPath {
     if ($script:AfsConfigPath) { return $script:AfsConfigPath }
     (Join-Path $PSScriptRoot 'config.json')
@@ -950,14 +1052,65 @@ function Remove-AfsForceState {
     if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
 }
 
+function ConvertTo-AfsClockText {
+    param([string]$Text)
+    if ($Text -match '^(\d{1,2}):(\d{2})$') {
+        $h = [int]$Matches[1]
+        $m = [int]$Matches[2]
+        if ($h -ge 0 -and $h -le 23 -and $m -ge 0 -and $m -le 59) {
+            return ('{0:00}:{1:00}' -f $h, $m)
+        }
+    }
+    return $null
+}
+
+# 调整时段默认与手机端一致：23:00–00:00。用户可在冻结面板改，落在 adjust-window.json。
+function Get-AfsAdjustWindowFilePath {
+    if ($env:AFS_ADJUST_WINDOW_FILE) { return $env:AFS_ADJUST_WINDOW_FILE }
+    return (Join-Path $PSScriptRoot 'adjust-window.json')
+}
+
+function Get-AfsAdjustWindowSetting {
+    $start = '23:00'
+    $end = '00:00'
+    try {
+        $path = Get-AfsAdjustWindowFilePath
+        if (Test-Path -LiteralPath $path) {
+            $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+            if ($raw) {
+                $o = $raw | ConvertFrom-Json -ErrorAction Stop
+                $s = ConvertTo-AfsClockText ([string]$o.start)
+                $e = ConvertTo-AfsClockText ([string]$o.end)
+                if ($s) { $start = $s }
+                if ($e) { $end = $e }
+            }
+        }
+    } catch {
+        # 文件坏了就退回默认值，别把面板卡死
+    }
+    @{ start = $start; end = $end }
+}
+
 function Get-AfsAdjustmentWindow {
     param([datetime]$Now = (Get-Date))
-    $start = [TimeSpan]::Zero
-    $end = [TimeSpan]::FromHours(1)
+    $setting = Get-AfsAdjustWindowSetting
+    $start = [TimeSpan]::ParseExact($setting.start, 'hh\:mm', $null)
+    $end = [TimeSpan]::ParseExact($setting.end, 'hh\:mm', $null)
+    $t = $Now.TimeOfDay
+    if ($start -eq $end) {
+        # 起止相同 = 关闭，和手机端"清零"语义一致，避免误判成全天开放
+        $allowed = $false
+    } elseif ($end -eq [TimeSpan]::Zero) {
+        $allowed = $t -ge $start
+    } elseif ($end -gt $start) {
+        $allowed = ($t -ge $start -and $t -lt $end)
+    } else {
+        $allowed = ($t -ge $start -or $t -lt $end)
+    }
     @{
-        allowed = ($Now.TimeOfDay -ge $start -and $Now.TimeOfDay -lt $end)
-        start = $start.ToString('hh\:mm')
-        end = $end.ToString('hh\:mm')
+        allowed = $allowed
+        start = $setting.start
+        end = $setting.end
     }
 }
 
@@ -1115,7 +1268,21 @@ function Get-AfsWindowProcessUnion {
     @($seen.Keys | Sort-Object)
 }
 
-# 当前生效名单: 只认当前时段自己的名单, 不再回退到任何全局名单。
+# 非计划时段但仍处于屏蔽状态(强制 / 临时屏蔽 / 学习联动 / 打卡罚时)时没有命中的时段对象。
+# 这些状态表示"继续屏蔽", 必须沿用计划里的名单; 否则会出现 active=true 但 0 条域名的假屏蔽。
+function Get-AfsScheduledBlockUnion {
+    param($Config, [string]$Field)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($w in @($Config.schedule.windows)) {
+        if ($null -eq $w) { continue }
+        foreach ($v in @(Get-AfsWindowListValue -Window $w -Field $Field)) {
+            if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $out.Add([string]$v) }
+        }
+    }
+    @($out | Select-Object -Unique)
+}
+
+# 当前生效名单: 命中计划时段时只认该时段自己的名单, 不回退到任何全局名单。
 function Get-AfsEffectiveBlockList {
     param(
         $Config,
@@ -1129,6 +1296,10 @@ function Get-AfsEffectiveBlockList {
     }
     if ($null -ne $win) {
         return @(Get-AfsWindowListValue -Window $win -Field $Field)
+    }
+    $reason = [string]$State.reason
+    if ($reason -in @('force','override-block','study-hold','study-penalty')) {
+        return @(Get-AfsScheduledBlockUnion -Config $Config -Field $Field)
     }
     @()
 }
@@ -1147,7 +1318,19 @@ function Get-AfsActiveScheduleWindow {
         if ($null -eq $w) { continue }
         $s = ConvertTo-AfsMinutes ([string]$w.start)
         $e = ConvertTo-AfsMinutes ([string]$w.end)
-        if ($s -eq $e) { continue }
+        if ($s -eq $e) {
+            # 00:00–00:00 = 全天(24 小时)。要取消时段请删除整行;
+            # 调整时段(Get-AfsAdjustmentWindow)的“起止相同 = 关闭”语义不受影响。
+            if (@($Config.schedule.days) -contains $dayNum) {
+                return @{
+                    index  = $idx
+                    window = $w
+                    start  = [string]$w.start
+                    end    = [string]$w.end
+                }
+            }
+            continue
+        }
         $hit = $false
         # 星期归属窗口开始日。00:30 仍属于昨天开始的 23:00-01:00，
         # 不能要求"当前星期"也被选中，否则跨午夜计划会漏判。
@@ -1170,6 +1353,15 @@ function Get-AfsActiveScheduleWindow {
         }
     }
     $null
+}
+
+# 今天是不是「屏蔽星期」。学习联动 / 打卡罚时只在屏蔽日接续;
+# 非屏蔽日(例如只勾周一到周六时的周日)应当完全放行, 不再被学习任务拖住。
+function Test-AfsScheduleDay {
+    param($Config, [datetime]$Now = (Get-Date))
+    $dayNum = [int]$Now.DayOfWeek      # 0=周日
+    if ($dayNum -eq 0) { $dayNum = 7 } # 统一成 1=周一 .. 7=周日
+    return (@($Config.schedule.days) -contains $dayNum)
 }
 
 # 当前时间是否落在屏蔽计划窗口内 (schedule.days + windows, 支持跨午夜)
@@ -1287,6 +1479,7 @@ function Test-AfsCheckinMissed {
 function Invoke-AfsCheckinPenaltyTick {
     param($Config, [datetime]$Now = (Get-Date))
     if (-not $Config.studyHold -or -not [bool]$Config.studyHold.enabled) { return $false }
+    if (-not (Test-AfsScheduleDay -Config $Config -Now $Now)) { return $false }
     if ($Now.Hour -lt $script:AFS_CHECKIN_DUE_HOUR) { return $false }
     $today = $Now.ToString('yyyy-MM-dd')
     $old = Read-AfsCheckinPenalty
@@ -1312,6 +1505,7 @@ function Get-AfsCheckinPenaltyActive {
     param($Config, [datetime]$Now = (Get-Date))
     $off = @{ active = $false; armed = $false; release = ''; until = ''; pending = 0 }
     if (-not $Config.studyHold -or -not [bool]$Config.studyHold.enabled) { return $off }
+    if (-not (Test-AfsScheduleDay -Config $Config -Now $Now)) { return $off }
     $p = Read-AfsCheckinPenalty
     if (-not $p -or $p.date -ne $Now.ToString('yyyy-MM-dd')) { return $off }
     $rel = [datetime]::MinValue
@@ -1417,8 +1611,11 @@ function Get-AfsActiveState {
         return @{ active = $false; reason = 'freeze-disabled' }
     }
 
+    $phonePardon = $null
+    try { $phonePardon = Get-AfsPhonePardonState -Now $Now } catch { }
+    $phonePardonActive = ($null -ne $phonePardon -and [bool]$phonePardon.active)
     $hit = Get-AfsActiveScheduleWindow -Config $Config -Now $Now
-    if ($hit) {
+    if ($hit -and -not $phonePardonActive) {
         return @{
             active = $true
             reason = 'schedule'
@@ -1427,6 +1624,20 @@ function Get-AfsActiveState {
             windowStart = $hit.start
             windowEnd = $hit.end
         }
+    }
+    # 手机赦免卡覆盖计划冻结、打卡罚时和学习联动；强制模式与电脑端
+    # 手动屏蔽在上面优先处理，不会被这张卡绕过。
+    if ($phonePardonActive) {
+        return @{
+            active = $false
+            reason = 'phone-pardon'
+            phonePardon = $true
+            phonePardonUntil = [long]$phonePardon.until
+        }
+    }
+    # 非屏蔽星期(例如周日)整日放行: 学习联动 / 20:00 罚时都不接续。
+    if (-not (Test-AfsScheduleDay -Config $Config -Now $Now)) {
+        return @{ active = $false; reason = 'weekday-off' }
     }
     # 20:00 打卡罚时: 当天放行点之后再接续 30 分钟(与手机端 CheckinPenalty 同口径)。
     # 判定只读已入账的状态(入账由引擎每分钟的 tick 负责), 避免推演时刻污染状态文件。
@@ -1462,6 +1673,12 @@ function Get-AfsNextActiveTime {
         $u = [datetime]::MinValue
         if ([datetime]::TryParse([string]$ov.until, [ref]$u) -and $u -gt $Now) { $cands.Add($u) }
     }
+    try {
+        $pp = Get-AfsPhonePardonState -Now $Now
+        if ($pp.active -and [long]$pp.until -gt 0) {
+            $cands.Add(([DateTimeOffset]::FromUnixTimeMilliseconds([long]$pp.until)).LocalDateTime)
+        }
+    } catch { }
     for ($d = 0; $d -le 8; $d++) {
         $day = $Now.AddDays($d)
         $dayNum = [int]$day.DayOfWeek
@@ -1470,7 +1687,12 @@ function Get-AfsNextActiveTime {
         foreach ($w in @($Config.schedule.windows)) {
             $sMin = ConvertTo-AfsMinutes $w.start
             $eMin = ConvertTo-AfsMinutes $w.end
-            if ($sMin -eq $eMin) { continue }
+            if ($sMin -eq $eMin) {
+                # 全天时段: 下一次开始 = 未来某个所选星期的 00:00
+                $whole = Get-Date -Year $day.Year -Month $day.Month -Day $day.Day -Hour 0 -Minute 0 -Second 0
+                if ($whole -gt $Now) { $cands.Add($whole) }
+                continue
+            }
             $cand = Get-Date -Year $day.Year -Month $day.Month -Day $day.Day -Hour ([int]($sMin / 60)) -Minute ($sMin % 60) -Second 0
             if ($cand -gt $Now) { $cands.Add($cand) }
         }
@@ -1778,7 +2000,7 @@ $script:AFS_BROWSER_STATE = 'browser-state.json'
 $script:AFS_BROWSER_RESTART = 'browser-restart.json'
 # 去抖窗口：策略一改就重启浏览器，短时间内来回改会把窗口全打散。
 # 8 分钟内的第二次重启直接跳过 —— 浏览器下次启动自然会读到新策略。
-$script:AFS_RESTART_GAP_MIN = 8
+$script:AFS_RESTART_GAP_MIN = 2
 $script:AFS_BROWSER_RESTART_PENDING = 'browser-restart.pending.json'
 
 function Get-AfsBrowserClosePath  { (Join-Path (Split-Path (Get-AfsConfigPath)) $script:AFS_BROWSER_CLOSE) }
@@ -1873,9 +2095,11 @@ function Get-AfsBrowserPolicySignature {
     (($hash | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
-# 域名/路径列表 -> URLBlocklist 通配符模式
-# 纯域名 "a.com"        -> *://a.com/*  +  *://*.a.com/*   (覆盖子域)
-# 路径项 "a.com/video/*" -> *://a.com/video/*  (不做子域通配: 路径规则应精确到该主机)
+# 域名/路径列表 -> URLBlocklist 过滤器
+# Chrome 的 scheme 只能是 http/https/ftp 等真实协议，不能写 "*://" —— 这种通配写法
+# 会被静默忽略（策略页面仍显示"正常"，但实际一条都不生效）。scheme 省略即可匹配所有协议。
+# 纯域名 "a.com"         -> a.com            (默认同时覆盖子域与所有路径)
+# 路径项 "a.com/video/*" -> a.com/video/*    (不做子域通配: 路径规则应精确到该主机)
 function ConvertTo-AfsUrlPatterns {
     param($Domains)
     $out = New-Object System.Collections.Generic.List[string]
@@ -1884,10 +2108,10 @@ function ConvertTo-AfsUrlPatterns {
         if (-not $p.valid) { continue }
         if ($p.isPath) {
             # 路径模式: 只针对该主机 (含 * 主机则原样)
-            $out.Add("*://$($p.host)$($p.path)")
+            $out.Add("$($p.host)$($p.path)")
         } else {
-            $out.Add("*://$($p.host)/*")
-            $out.Add("*://*.$($p.host)/*")
+            # 不带协议、不带路径 = 该域及其子域的所有页面
+            $out.Add($p.host)
         }
     }
     @($out | Select-Object -Unique)
@@ -1919,8 +2143,10 @@ function Set-AfsBrowserPolicy {
         -not ($bp.valid -and -not $bp.isPath -and $wlPlainHosts -contains $bp.host)
     })
 
-    $blockPatterns = ConvertTo-AfsUrlPatterns -Domains $toBlock
-    $allowPatterns = ConvertTo-AfsUrlPatterns -Domains $wlSites
+    # 必须用 @() 包住: 单元素结果会被 PowerShell 展开成字符串, 后面 $arr[0]
+    # 就变成了取第一个字符 (白名单曾因此被写成 "w")。
+    $blockPatterns = @(ConvertTo-AfsUrlPatterns -Domains $toBlock)
+    $allowPatterns = @(ConvertTo-AfsUrlPatterns -Domains $wlSites)
     foreach ($root in Get-AfsBrowserPolicyPaths -Targets $Config.browser.targets) {
         New-Item -Path $root -Force | Out-Null
         Remove-Item (Join-Path $root 'URLBlocklist') -Recurse -Force -ErrorAction SilentlyContinue
@@ -1955,6 +2181,16 @@ function Remove-AfsBrowserPolicy {
 # 仅用于 URLBlocklist 策略变更后重启浏览器使策略生效, 不按窗口标题关闭窗口。
 function Invoke-AfsBrowserReload {
     param($Config)
+    # 没有目标浏览器在跑: 新策略会在下次启动时自然读取, 不需要重启,
+    # 也不该留下 pending(否则会在几分钟后再空跑一次重启)。
+    $targetNames = @($Config.browser.targets | ForEach-Object {
+        if (([string]$_).Trim().ToLower() -eq 'edge') { 'msedge' } else { 'chrome' }
+    } | Select-Object -Unique)
+    $running = @($targetNames | Where-Object { @(Get-Process -Name $_ -ErrorAction SilentlyContinue).Count -gt 0 })
+    if ($running.Count -eq 0) {
+        Clear-AfsBrowserRestartPending
+        return $true
+    }
     # 去抖: 返回 $false 表示这次没排重启，调用方会把原因写进日志。
     if (-not (Test-AfsBrowserRestartAllowed)) {
         Set-AfsBrowserRestartPending

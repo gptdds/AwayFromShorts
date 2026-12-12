@@ -160,13 +160,13 @@ $legacyState=Update-AfsAppQuotaState @{date='2026-10-28';usedSeconds=99.0} $migr
 Assert ($legacyState.apps.steam.usedSeconds -eq 99 -and $legacyState.apps.valorant.usedSeconds -eq 99) 'Migration preserves usage'
 $s=Update-AfsAppQuotaState $s $cfg ([datetime]'2026-10-29T08:00:00')
 Assert ($s.apps.steam.usedSeconds -eq 0 -and $s.apps.valorant.usedSeconds -eq 0) 'Independent quota-day reset'
-foreach ($time in @('2026-10-28T01:00:00','2026-10-28T12:00:00','2026-10-28T23:59:59')) {
+foreach ($time in @('2026-10-28T00:00:00','2026-10-28T01:00:00','2026-10-28T12:00:00','2026-10-28T22:59:59')) {
     Assert (-not (Get-AfsQuotaEditWindow ([datetime]$time)).allowed) 'Outside the adjustment window must lock'
 }
-foreach ($time in @('2026-10-28T00:00:00','2026-10-28T00:59:59')) {
+foreach ($time in @('2026-10-28T23:00:00','2026-10-28T23:59:59')) {
     Assert ((Get-AfsQuotaEditWindow ([datetime]$time)).allowed) 'Adjustment window must allow editing'
 }
-Assert ((Get-AfsQuotaEditWindow ([datetime]'2026-10-28T23:00:00')).next -like '2026-10-29T00:00:00*') 'Next edit window is tomorrow'
+Assert ((Get-AfsQuotaEditWindow ([datetime]'2026-10-28T12:00:00')).next -like '2026-10-28T23:00:00*') 'Next edit window is tonight'
 $children=@()
 try {
     foreach ($i in 1..2) { $children += Start-Process powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 60"' -WindowStyle Hidden -PassThru }
@@ -248,6 +248,17 @@ $beforeA=$multiState.targets['process:chrome']; $beforeB=$multiState.targets['pr
 $multiState=Update-AfsAppQuotaState $multiState $multiShared $now 1 @('process:chrome','process:code') 0 0 $drainedPools
 Assert ($multiState.targets['process:chrome'] -eq $beforeA) 'Exhausted pool A must stop charging its member'
 Assert ($multiState.targets['process:code'] -eq ($beforeB + 1)) 'Pool B must keep charging while pool A is exhausted'
+# ---- 手机格子冻结：电脑这一份也停止计时，且不影响别的池子 ----
+$frozenPools=@{
+    'shared:poolaaaa'=@{usedSeconds=100.0;minutes=60;frozen=$true}
+    'shared:poolbbbb'=@{usedSeconds=0.0;minutes=30;frozen=$false}
+}
+$beforeA=$multiState.targets['process:chrome']; $beforeB=$multiState.targets['process:code']
+$multiState=Update-AfsAppQuotaState $multiState $multiShared $now 1 @('process:chrome','process:code') 0 0 $frozenPools
+Assert ($multiState.targets['process:chrome'] -eq $beforeA) 'Frozen phone cell must stop charging the PC member'
+Assert ($multiState.targets['process:code'] -eq ($beforeB + 1)) 'Frozen pool must not affect another pool'
+Assert ($multiState.apps.'shared:poolaaaa'.exhausted -and $multiState.apps.'shared:poolaaaa'.remainingSeconds -eq 0) 'Frozen pool reports zero remaining and exhausted'
+Assert ($multiState.apps.'shared:poolaaaa'.frozen -and -not $multiState.apps.'shared:poolbbbb'.frozen) 'Only the frozen pool carries the flag'
 # ---- 规定时间以外的「只进不出」: 加可以, 删/改时长不行, 但限额开关随时可关 ----
 $qBase = ConvertTo-AfsAppQuotaConfig @{enabled=$true;rules=@(
     @{type='games';dailyMinutes=60;processes=@('pvzge-0.16.1')},

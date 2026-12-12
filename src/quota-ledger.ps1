@@ -26,6 +26,57 @@
 
 function Get-AfsQuotaLanConfigPath { param([string]$DataDir) Join-Path $DataDir 'quota-lan-config.json' }
 function Get-AfsQuotaLanStatePath { param([string]$DataDir) Join-Path $DataDir 'quota-lan-state.json' }
+function Get-AfsQuotaLanRuntimePath { param([string]$DataDir) Join-Path $DataDir 'quota-lan-runtime.json' }
+
+# Starts the LAN listener unless the current listener is the one this version
+# launched. Older copies can keep the port after an upgrade; when they are a
+# PowerShell process on our dedicated port, stop that stale owner first.
+function Initialize-AfsQuotaLanHost {
+    param([string]$DataDir)
+    $cfg = Get-AfsQuotaLanConfig $DataDir
+    if (-not $cfg.enabled -or -not $cfg.token) { return @{ ok = $true; running = $false; reason = 'disabled' } }
+    $scriptPath = Join-Path $DataDir 'quota-lan.ps1'
+    if (-not (Test-Path -LiteralPath $scriptPath)) { return @{ ok = $false; running = $false; reason = 'missing-script' } }
+    $port = [int]$cfg.port
+    $listenerPid = 0
+    try {
+        $listener = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) |
+            Select-Object -First 1
+        if ($null -ne $listener) { $listenerPid = [int]$listener.OwningProcess }
+    } catch { }
+    if ($listenerPid -gt 0) {
+        $runtime = $null
+        try {
+            $runtimePath = Get-AfsQuotaLanRuntimePath $DataDir
+            if (Test-Path -LiteralPath $runtimePath) { $runtime = Read-AfsJson -Path $runtimePath }
+        } catch { }
+        $runtimePid = 0
+        if ($null -ne $runtime -and $runtime.ContainsKey('pid')) {
+            [void][int]::TryParse([string]$runtime.pid, [ref]$runtimePid)
+        }
+        $proc = Get-Process -Id $listenerPid -ErrorAction SilentlyContinue
+        if ($runtimePid -eq $listenerPid -and $null -ne $proc) {
+            return @{ ok = $true; running = $true; pid = $listenerPid; reason = 'current' }
+        }
+        if ($null -eq $proc -or $proc.ProcessName -notin @('powershell', 'pwsh')) {
+            return @{ ok = $false; running = $false; pid = $listenerPid; reason = 'foreign-listener' }
+        }
+        try {
+            Stop-Process -Id $listenerPid -Force -ErrorAction Stop
+            Start-Sleep -Milliseconds 600
+        } catch {
+            return @{ ok = $false; running = $false; pid = $listenerPid; reason = ('stale-stop-failed: ' + $_.Exception.Message) }
+        }
+    }
+    try {
+        $started = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $scriptPath + '"')
+        ) -PassThru
+        @{ ok = $true; running = $true; pid = $started.Id; reason = 'started' }
+    } catch {
+        @{ ok = $false; running = $false; reason = ('start-failed: ' + $_.Exception.Message) }
+    }
+}
 
 function New-AfsQuotaLanToken {
     ('afs' + [Guid]::NewGuid().ToString('N').Substring(0, 16))
@@ -98,7 +149,7 @@ function New-AfsQuotaLanPoolState {
 function Get-AfsQuotaSharedRules {
     param([string]$DataDir)
     $path = Join-Path $DataDir 'game-quota-config.json'
-    $out = @()
+    $rules = @()
     if (-not (Test-Path -LiteralPath $path)) { return @() }
     try {
         $cfg = Read-AfsJson -Path $path
@@ -108,9 +159,8 @@ function Get-AfsQuotaSharedRules {
             if (-not $id) { continue }
             $minutes = 0
             if (-not [int]::TryParse([string]$rule.dailyMinutes, [ref]$minutes) -or $minutes -lt 1) { $minutes = 120 }
-            $out += @{
+            $rules += @{
                 id = $id
-                name = '跨设备格子 ' + ($out.Count + 1)
                 type = [string]$rule.type
                 dailyMinutes = $minutes
                 processes = @($rule.processes | Where-Object { $_ })
@@ -118,7 +168,26 @@ function Get-AfsQuotaSharedRules {
             }
         }
     } catch { }
-    @($out)
+    if ($rules.Count -eq 0) { return @() }
+
+    # 编号跟着「手机绑定」走：已经绑定手机的格子保持 1..N，未绑定的格子排在
+    # 后面。这样后来把一条本地规则标成「跨设备」时，不会把手机原来绑定的
+    # 格子从 1 号挤到 2 号，也不会让电脑上的 1 号突然换成另一份额度。
+    $bound = Get-AfsQuotaLanBoundPoolIds $DataDir
+    if ($bound.ContainsKey('@legacy') -and $rules.Count -gt 0) {
+        $bound[[string]$rules[0].id] = $true
+    }
+    $ordered = @()
+    foreach ($rule in @($rules)) {
+        if ($bound.ContainsKey([string]$rule.id)) { $ordered += $rule }
+    }
+    foreach ($rule in @($rules)) {
+        if (-not $bound.ContainsKey([string]$rule.id)) { $ordered += $rule }
+    }
+    for ($i = 0; $i -lt $ordered.Count; $i++) {
+        $ordered[$i].name = '跨设备格子 ' + ($i + 1)
+    }
+    @($ordered)
 }
 
 # Phone slice. A ledger entry from another day is worthless: leaving it in place
@@ -128,6 +197,44 @@ function Get-AfsQuotaSharedRules {
 #   { date, pools: { "<pc-rule-id>": { phoneUsedSeconds, phoneGroup, phoneApps, updatedAt } } }
 # The old top-level single-pool fields are still read/written for compatibility
 # with older phone builds and older state files.
+function ConvertTo-AfsQuotaLanCells {
+    param($Cells)
+    $out = @()
+    foreach ($cell in @($Cells)) {
+        if ($null -eq $cell) { continue }
+        $used = 0.0
+        if (-not [double]::TryParse([string]$cell.usedSeconds, [ref]$used)) { continue }
+        if ([double]::IsNaN($used) -or [double]::IsInfinity($used) -or $used -lt 0) { continue }
+        $minutes = 0
+        if (-not [int]::TryParse([string]$cell.minutes, [ref]$minutes)) { $minutes = 0 }
+        $frozen = $false
+        if ($null -ne $cell.frozen) {
+            if ($cell.frozen -is [bool]) { $frozen = [bool]$cell.frozen }
+            else { $frozen = ([string]$cell.frozen).Trim().ToLowerInvariant() -eq 'true' }
+        }
+        $frozenReason = ''
+        if ($null -ne $cell.frozenReason) { $frozenReason = ([string]$cell.frozenReason).Trim() }
+        if ($frozenReason.Length -gt 80) { $frozenReason = $frozenReason.Substring(0, 80) }
+        $exhausted = ($minutes -gt 0 -and $used -ge ($minutes * 60.0))
+        if ($exhausted) {
+            $frozen = $true
+            if (-not $frozenReason) { $frozenReason = '额度已用尽' }
+        }
+        $out += @{
+            id = [string]$cell.id
+            title = [string]$cell.title
+            minutes = [Math]::Max(0, [Math]::Min($minutes, 1440))
+            usedSeconds = [Math]::Min($used, 86400.0)
+            apps = @(ConvertTo-AfsQuotaLanApps $cell.apps)
+            frozen = $frozen
+            frozenReason = $frozenReason
+            exhausted = $exhausted
+        }
+        if ($out.Count -ge 40) { break }
+    }
+    @($out)
+}
+
 function Read-AfsQuotaLanState {
     param([string]$DataDir, [datetime]$Now)
     $path = Get-AfsQuotaLanStatePath $DataDir
@@ -136,6 +243,8 @@ function Read-AfsQuotaLanState {
     $state = @{
         date = $today
         pools = @{}
+        cells = @()
+        cellsAt = ''
         phoneUsedSeconds = 0.0
         phoneGroup = ''
         phoneApps = @()
@@ -154,7 +263,10 @@ function Read-AfsQuotaLanState {
             $legacy.phoneGroup = [string]$raw.phoneGroup
             $legacy.phoneApps = @(ConvertTo-AfsQuotaLanApps $raw.phoneApps)
             $legacy.updatedAt = [string]$raw.updatedAt
-            $legacyOk = $true
+            # 只有真的带数据才算旧版槽。零值也认的话，任何一次写盘都会生成
+            # 一个空键 "": Windows PowerShell 的 ConvertFrom-Json 见到空属性名
+            # 会整份解析失败，状态就全丢了。
+            $legacyOk = ($legacy.phoneUsedSeconds -gt 0 -or -not [string]::IsNullOrEmpty($legacy.phoneGroup))
         }
         if ($raw.ContainsKey('pools') -and $null -ne $raw.pools) {
             foreach ($id in @($raw.pools.Keys)) {
@@ -170,6 +282,10 @@ function Read-AfsQuotaLanState {
                     updatedAt = [string]$p.updatedAt
                 }
             }
+        }
+        if ($raw.ContainsKey('cells') -and $null -ne $raw.cells) {
+            $state.cells = @(ConvertTo-AfsQuotaLanCells $raw.cells)
+            $state.cellsAt = [string]$raw.cellsAt
         }
         # Old state files have no pools map. Keep the slice under a sentinel and
         # let the first shared rule claim it when the view is built.
@@ -196,6 +312,48 @@ function Get-AfsQuotaLanPoolState {
     New-AfsQuotaLanPoolState
 }
 
+# 绑定关系按 state 文件里的 phoneGroup 判断，不受「今天」日期重置影响：
+# 手机跨天短暂未上报时，格子编号也不应该跳回本地规则顺序。
+function Get-AfsQuotaLanBoundPoolIds {
+    param([string]$DataDir)
+    $path = Get-AfsQuotaLanStatePath $DataDir
+    $bound = @{}
+    if (-not (Test-Path -LiteralPath $path)) { return $bound }
+    try {
+        $raw = Read-AfsJson -Path $path
+        $hasNamedPool = $false
+        if ($raw.ContainsKey('pools') -and $null -ne $raw.pools) {
+            foreach ($id in @($raw.pools.Keys)) {
+                if ([string]$id -eq '') { continue }
+                $hasNamedPool = $true
+                $p = $raw.pools[$id]
+                if ($null -eq $p) { continue }
+                if (-not [string]::IsNullOrEmpty(([string]$p.phoneGroup).Trim())) {
+                    $bound[[string]$id] = $true
+                }
+            }
+        }
+        # 顶层 phoneGroup 只是第一个池的兼容副本；只有真正没有具名池的旧文件
+        # 才把它当作「旧版单池」归属给第一条规则。
+        if (-not $hasNamedPool -and -not [string]::IsNullOrEmpty(([string]$raw.phoneGroup).Trim())) {
+            $bound['@legacy'] = $true
+        }
+    } catch { }
+    $bound
+}
+
+# 手机上报的额度格子按 group id 与电脑池的 phoneGroup 对齐。
+function Get-AfsQuotaPhoneCellForPool {
+    param([hashtable]$State, [string]$PhoneGroup)
+    $group = ([string]$PhoneGroup).Trim()
+    if ($null -eq $State -or -not $group) { return $null }
+    foreach ($cell in @($State.cells)) {
+        if ($null -eq $cell) { continue }
+        if ([string]$cell.id -eq $group -or [string]$cell.title -eq $group) { return $cell }
+    }
+    return $null
+}
+
 # Merge reports into the per-pool state. A report only replaces its own pool;
 # other pools and their phone slices stay untouched.
 function Get-AfsQuotaSharedUsage {
@@ -203,6 +361,8 @@ function Get-AfsQuotaSharedUsage {
     $pools = @{}
     $sharedRules = @($Rules | Where-Object { $_.shared })
     if ($sharedRules.Count -eq 0 -or -not (Get-AfsQuotaLanConfig $DataDir).enabled) { return $pools }
+    $pardonActive = $false
+    try { $pardonActive = [bool](Get-AfsPhonePardonState -DataDir $DataDir -Now $Now).active } catch { }
     $state = Read-AfsQuotaLanState $DataDir $Now
     $legacyAvailable = $state.pools.ContainsKey('')
     foreach ($rule in $sharedRules) {
@@ -210,7 +370,16 @@ function Get-AfsQuotaSharedUsage {
         $allowLegacy = $legacyAvailable -and -not $state.pools.ContainsKey($id)
         $pool = Get-AfsQuotaLanPoolState -State $state -PoolId $id -AllowLegacy:$allowLegacy
         if ($allowLegacy) { $legacyAvailable = $false }
-        $pools[$id] = @{usedSeconds=[double]$pool.phoneUsedSeconds; minutes=[int]$rule.dailyMinutes}
+        $cell = Get-AfsQuotaPhoneCellForPool -State $state -PhoneGroup ([string]$pool.phoneGroup)
+        # 手机赦免卡生效期间，手机格子的“已用尽 / 按星期冻结”只作为
+        # 记录保留，电脑端不再据此停止计时或关闭程序。
+        $frozen = ($null -ne $cell -and [bool]$cell.frozen -and -not $pardonActive)
+        $pools[$id] = @{
+            usedSeconds = [double]$pool.phoneUsedSeconds
+            minutes = [int]$rule.dailyMinutes
+            frozen = $frozen
+            frozenReason = if ($null -ne $cell) { [string]$cell.frozenReason } else { '' }
+        }
     }
     return $pools
 }
@@ -236,9 +405,38 @@ function Write-AfsQuotaLanPools {
         foreach ($id in @($state.pools.Keys)) { $first = $state.pools[$id]; break }
     }
     if ($null -eq $first) { $first = New-AfsQuotaLanPoolState }
+    # 空键会写坏整份状态（见 Read-AfsQuotaLanState 的说明），旧版槽只保留顶层字段。
+    $poolsOut = @{}
+    foreach ($key in @($state.pools.Keys)) { if ([string]$key -ne '') { $poolsOut[[string]$key] = $state.pools[$key] } }
     Write-AfsJson -Path (Get-AfsQuotaLanStatePath $DataDir) -Object @{
         date = (Get-AfsQuotaDayKey $Now)
-        pools = $state.pools
+        pools = $poolsOut
+        cells = @($state.cells)
+        cellsAt = [string]$state.cellsAt
+        phoneUsedSeconds = [double]$first.phoneUsedSeconds
+        phoneGroup = [string]$first.phoneGroup
+        phoneApps = @($first.phoneApps)
+        updatedAt = [string]$first.updatedAt
+    }
+}
+
+# 手机端全部额度格子（只读展示用）。和共享池分开存：它不是池子，也不参与判罚。
+function Write-AfsQuotaLanCells {
+    param([string]$DataDir, [datetime]$Now, $Cells)
+    $state = Read-AfsQuotaLanState -DataDir $DataDir -Now $Now
+    $state.cells = @(ConvertTo-AfsQuotaLanCells $Cells)
+    $state.cellsAt = $Now.ToString('o')
+    $first = $null
+    if ($state.pools.ContainsKey('')) { $first = $state.pools[''] }
+    elseif ($state.pools.Count -gt 0) { foreach ($id in @($state.pools.Keys)) { $first = $state.pools[$id]; break } }
+    if ($null -eq $first) { $first = New-AfsQuotaLanPoolState }
+    $poolsOut = @{}
+    foreach ($key in @($state.pools.Keys)) { if ([string]$key -ne '') { $poolsOut[[string]$key] = $state.pools[$key] } }
+    Write-AfsJson -Path (Get-AfsQuotaLanStatePath $DataDir) -Object @{
+        date = (Get-AfsQuotaDayKey $Now)
+        pools = $poolsOut
+        cells = @($state.cells)
+        cellsAt = [string]$state.cellsAt
         phoneUsedSeconds = [double]$first.phoneUsedSeconds
         phoneGroup = [string]$first.phoneGroup
         phoneApps = @($first.phoneApps)
@@ -351,6 +549,8 @@ function Get-AfsQuotaPoolView {
     param([string]$DataDir, [datetime]$Now)
     $cfg = Get-AfsQuotaLanConfig $DataDir
     $state = Read-AfsQuotaLanState $DataDir $Now
+    $phonePardon = Get-AfsPhonePardonState -DataDir $DataDir -Now $Now
+    $pardonActive = [bool]$phonePardon.active
     $pcByRule = Get-AfsQuotaPcSharedByRule $DataDir $Now
     $rules = @(Get-AfsQuotaSharedRules $DataDir)
     $pools = @()
@@ -365,6 +565,12 @@ function Get-AfsQuotaPoolView {
         $phoneUsed = [double]$phoneState.phoneUsedSeconds
         $pcUsed = [double]$pc.used
         $total = $pcUsed + $phoneUsed
+        # 手机上报的格子明细按 group id 对齐到这个池。手机那边冻结（额度用尽、
+        # 按星期冻结等）时，电脑这一格也按冻结处理，而不是各算各的。
+        $cell = Get-AfsQuotaPhoneCellForPool -State $state -PhoneGroup ([string]$phoneState.phoneGroup)
+        $cellFrozen = ($null -ne $cell -and [bool]$cell.frozen -and -not $pardonActive)
+        $cellReason = ''
+        if ($null -ne $cell) { $cellReason = [string]$cell.frozenReason }
         $pool = @{
             id          = [string]$rule.id
             name        = [string]$rule.name
@@ -374,7 +580,13 @@ function Get-AfsQuotaPoolView {
             phoneUsed   = $phoneUsed
             total       = $total
             remaining   = [Math]::Max(0.0, $limit - $total)
-            exhausted   = (($limit - $total) -le 0)
+            exhausted   = ((($limit - $total) -le 0) -or $cellFrozen)
+            frozen      = $cellFrozen
+            frozenReason = $cellReason
+            phoneCellId = if ($null -ne $cell) { [string]$cell.id } else { '' }
+            phoneCellTitle = if ($null -ne $cell) { [string]$cell.title } else { '' }
+            phoneCellFrozen = $cellFrozen
+            phoneCellReason = $cellReason
             pcApps      = @($pc.apps)
             phoneApps   = @($phoneState.phoneApps)
             phoneGroup  = [string]$phoneState.phoneGroup
@@ -393,6 +605,9 @@ function Get-AfsQuotaPoolView {
         date        = (Get-AfsQuotaDayKey $Now)
         enabled     = [bool]$cfg.enabled
         pools       = @($pools)
+        phoneCells  = @($state.cells)
+        phoneCellsAt = [string]$state.cellsAt
+        phonePardon = $phonePardon
         sharedRule  = $firstId
         sharedRules = $sharedIds
         updatedAt   = $Now.ToString('o')
@@ -400,7 +615,7 @@ function Get-AfsQuotaPoolView {
     # Legacy single-pool fields. Keep them when no shared rule exists as well;
     # old phone builds then see the fallback pool size instead of an empty view.
     if ($null -ne $firstPool) {
-        foreach ($key in @('poolMinutes','limitSec','pcUsed','phoneUsed','total','remaining','exhausted','pcApps','phoneApps','phoneGroup','phoneAt','phoneOnline')) {
+        foreach ($key in @('poolMinutes','limitSec','pcUsed','phoneUsed','total','remaining','exhausted','frozen','frozenReason','phoneCellId','phoneCellTitle','phoneCellFrozen','phoneCellReason','pcApps','phoneApps','phoneGroup','phoneAt','phoneOnline')) {
             $view[$key] = $firstPool[$key]
         }
     } else {
@@ -411,6 +626,12 @@ function Get-AfsQuotaPoolView {
         $view.total = 0.0
         $view.remaining = $view.limitSec
         $view.exhausted = $false
+        $view.frozen = $false
+        $view.frozenReason = ''
+        $view.phoneCellId = ''
+        $view.phoneCellTitle = ''
+        $view.phoneCellFrozen = $false
+        $view.phoneCellReason = ''
         $view.pcApps = @()
         $view.phoneApps = @()
         $view.phoneGroup = ''

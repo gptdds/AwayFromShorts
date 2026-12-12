@@ -397,6 +397,12 @@
     border-radius: var(--radius); padding:8px 12px; font-size: 13.5px;
   }
   .window-row input[type="time"]::-webkit-calendar-picker-indicator { opacity: .55; }
+  .adjust-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0 12px; }
+  .adjust-row input[type="time"] {
+    background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: var(--radius); padding:7px 10px; font-size:13.5px;
+  }
+  .adjust-row.locked input[type="time"] { opacity:.45; cursor:not-allowed; }
   .sep { color: var(--muted); }
 
   .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap:8px; }
@@ -417,6 +423,20 @@
     border-radius: var(--radius); padding:8px 12px; font-size: 13px; outline: none;
   }
   .add-row input:focus { border-color: var(--accent); }
+  .taboo-lines {
+    width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical;
+    background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: var(--radius); padding: 9px 12px; font: 13px/1.55 inherit; outline: none;
+  }
+  .taboo-lines:focus { border-color: var(--accent); }
+  .taboo-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:8px; }
+  .taboo-controls label { color:var(--muted); font-size:12.5px; }
+  .taboo-controls input[type="number"] {
+    width:84px; background:var(--panel2); border:1px solid var(--border); color:var(--text);
+    border-radius:var(--radius); padding:7px 9px; font-size:13px; outline:none;
+  }
+  .taboo-controls input[type="number"]:focus { border-color:var(--accent); }
+  .taboo-controls input[type="checkbox"] { accent-color:var(--accent); }
 
   .list { margin-top:12px; }
   .list-item {
@@ -704,6 +724,14 @@
   .quota-shared-tag::before { content:"⇄"; font-weight:600; }
   .quota-rule-members { display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex-basis:100%; }
   .quota-rule-remaining { margin-inline-start:auto; font-weight:600; font-variant-numeric:tabular-nums; }
+  .quota-playback {
+    display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; flex-basis:100%;
+    padding-top:8px; border-top:1px dashed var(--border);
+  }
+  .quota-playback-status { color:var(--text2); font-size:13px; line-height:1.45; }
+  .quota-playback-status strong { color:var(--text); font-weight:600; }
+  .quota-playback-status.is-live { color:var(--green); }
+  .quota-playback-status.is-warn { color:var(--orange); }
   .card h3 { letter-spacing: -.2px; }
   .card h3::before { content: ""; width: 3px; height: 14px; border-radius: 2px; background: var(--brand); flex-shrink: 0; }
 
@@ -1030,6 +1058,8 @@
         <form id="quotaSettings">
           <fieldset id="quotaEditFields" style="border:0;padding:0;margin:18px 0;display:grid;gap:14px;min-width:0">
             <label><input type="checkbox" id="quotaEnabled"> 启用每日限额（可随时关闭）</label>
+            <label><input type="checkbox" id="quotaPlaybackEnabled"> 后台播放也计入时间限额</label>
+            <div class="hint" style="margin-top:-8px">直接读取已打开的 Chrome/Edge，不打开新页面、不装扩展；只统计时间限额里配置的网站域名，不另设播放分钟额度。关闭后仍保留统计，但不再扣格子时长。</div>
             <div id="quotaRules" style="display:grid;gap:14px"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn" id="quotaAddValorant">添加无畏契约</button>
@@ -1049,7 +1079,7 @@
               <input id="quotaWebsite" type="text" placeholder="域名或网址，例如 example.com" aria-label="域名或网址" style="flex:1;min-width:180px">
               <button type="button" class="btn" id="quotaAddWebsite">新建网址格子</button>
             </div>
-            <div class="hint">域名及其子域名共用时长。支持 Chrome、Edge、Brave 和 Vivaldi 的前台标签页，用尽时关闭该标签页。</div>
+            <div class="hint">域名及其子域名共用时长。前台标签页支持 Chrome、Edge、Brave 和 Vivaldi；后台播放只读检测现有 Chrome/Edge。</div>
             <div><button type="submit" class="btn primary" id="quotaSave">保存应用和时长</button></div>
           </fieldset>
           <p id="quotaSaveStatus" role="status"></p>
@@ -1136,6 +1166,22 @@
         <div class="hint" id="studyPenalty" style="display:none"></div>
         <div class="hint" id="studyPending" style="display:none"></div>
         <div class="hint" id="studyPrec" style="display:none"></div>
+        <hr style="border:0;border-top:1px solid var(--border);margin:16px 0 12px">
+        <div class="hint" style="margin-bottom:8px">
+          <b style="color:var(--text)">手机禁忌卡 · 云端联动</b><br>
+          禁忌项、惩罚分钟、延长冻结、扣减限额会一起同步。每行一张卡；保存后手机下一次同步会拉取，
+          手机上修改也会回到这里。认领流水和罚时状态不会同步。
+        </div>
+        <textarea class="taboo-lines" id="phoneTabooItems" placeholder="每行一张禁忌卡，例如：&#10;吃辣&#10;吃甜"></textarea>
+        <div class="taboo-controls">
+          <label>每次认领</label>
+          <input type="number" id="phoneTabooMinutes" min="1" max="1440" step="1" value="30">
+          <label>分钟</label>
+          <label><input type="checkbox" id="phoneTabooFreeze" checked> 延长冻结</label>
+          <label><input type="checkbox" id="phoneTabooQuota" checked> 扣减时间限额</label>
+          <button class="btn" id="phoneTabooSaveBtn" type="button">保存到云端</button>
+        </div>
+        <div class="note" id="phoneTabooState">-</div>
       </div>
     </section>
 
@@ -1145,7 +1191,7 @@
         <div class="picon">⏳</div>
         <div>
           <div class="pt">时间限额</div>
-          <div class="pd">为应用、网站或共享格子设置每日时长与生效星期。启用的规则累计前台使用时间。</div>
+          <div class="pd">为应用、网站或共享格子设置每日时长与生效星期。启用规则累计前台使用；网站格子还会读取已打开的 Chrome/Edge 后台播放，并计入同一份额度。</div>
         </div>
       </div>
       <div id="quotaMovedCards"></div>
@@ -1236,7 +1282,7 @@
           </div>
         </div>
         <div id="windowRows"></div>
-        <div class="hint">每个时段都有自己的「冻结应用」和「屏蔽网站」名单。常用预设会直接增删当前时段的条目；空名单表示这个时段不冻结应用 / 不屏蔽网站。时段重叠时按从上到下的顺序取第一个。</div>
+        <div class="hint">每个时段都有自己的「冻结应用」和「屏蔽网站」名单。常用预设会直接增删当前时段的条目；空名单表示这个时段不冻结应用 / 不屏蔽网站。开始和结束相同（如 00:00–00:00）表示全天。时段重叠时按从上到下的顺序取第一个。</div>
         <div class="queue-note" id="freezeWindowLockNote" style="display:none"></div>
         <button class="btn small" id="addWindowBtn"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> 添加时间段</button>
         <div class="add-row">
@@ -1415,6 +1461,8 @@ let acct = null;
 let stats = null;
 let activity = null;
 let study = null;        // 学习联动: { studyHold, flag, active, reason, pending }
+let phoneTabooState = null;
+let phoneTabooDirty = false;
 let actLast = 0;        // activity 上次刷新时间; 切到「每日/周/月」视图时据此判断要不要重拉
 let dirty = false;
 let autoFail = 0;   // 自动刷新连续失败次数
@@ -1475,9 +1523,21 @@ let savedQuotaIds = new Set();
 const quotaRuleId = r => r.id || (r.type === 'process' ? 'process:' + quotaProcessName(r.name) : r.type === 'website' ? 'website:' + r.name : r.type);
 const quotaProcessName = value => String(value || '').trim().replace(/\.exe$/i, '').toLowerCase();
 function quotaSharedCellNames(rules) {
-  return new Map(rules.filter(rule => rule.shared).map((rule, index) => [
-    quotaRuleId(rule), '跨设备格子 ' + (index + 1)
-  ]));
+  // 编号以电脑端池视图为准：已绑定手机的格子固定排在前面，前端不要再按本地
+  // 规则顺序重排，否则手机绑定后「跨设备格子 1」会换成另一份额度。
+  const pools = Array.isArray(lanInfo?.view?.pools) ? lanInfo.view.pools : [];
+  const names = new Map();
+  pools.forEach((pool, index) => {
+    if (pool && pool.id) names.set(pool.id, pool.name || ('跨设备格子 ' + (index + 1)));
+  });
+  let next = pools.length;
+  for (const rule of rules.filter(r => r.shared)) {
+    const id = quotaRuleId(rule);
+    if (names.has(id)) continue;
+    next += 1;
+    names.set(id, '跨设备格子 ' + next);
+  }
+  return names;
 }
 function quotaSharedMemberText(rule) {
   return String(rule.name || '').replace(/^共享格子\s*·?\s*/, '').trim();
@@ -1500,6 +1560,68 @@ function quotaRuleWebsiteMembers(rule) {
   const members = [...(rule.websites || [])];
   if (rule.type === 'website' && rule.name && !members.includes(rule.name)) members.unshift(rule.name);
   return members;
+}
+function quotaPlaybackHostMatch(host, domain) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  const d = String(domain || '').toLowerCase().replace(/\.$/, '');
+  if (!h || !d) return false;
+  return h === d || h.endsWith('.' + d) || (d.startsWith('www.') && h === d.slice(4));
+}
+function quotaPlaybackMatches(rule, host) {
+  return quotaRuleWebsiteMembers(rule).some(domain => quotaPlaybackHostMatch(host, domain));
+}
+function quotaPlaybackStats(rule, playback) {
+  const hosts = Array.isArray(playback?.hosts) ? playback.hosts : [];
+  const seconds = hosts
+    .filter(item => quotaPlaybackMatches(rule, item.host))
+    .reduce((sum, item) => sum + (Number(item.seconds) || 0), 0);
+  const activeItems = (Array.isArray(playback?.active) ? playback.active : [])
+    .filter(item => quotaPlaybackMatches(rule, item.host));
+  const active = activeItems.some(item => !!item.background);
+  const foreground = activeItems.some(item => !item.background);
+  const sources = [...new Set(activeItems.flatMap(item =>
+    Array.isArray(item.sources) ? item.sources : (item.source ? [item.source] : [])
+  ).filter(Boolean))];
+  return {
+    seconds,
+    active,
+    foreground,
+    sources,
+    connected: !!playback?.connected,
+    browserRunning: !!playback?.browserRunning,
+    browserAudible: !!playback?.browserAudible,
+    unresolved: Array.isArray(playback?.unresolved) ? playback.unresolved.length : 0,
+    error: String(playback?.error || '')
+  };
+}
+function quotaPlaybackStatus(rule, playback) {
+  const p = quotaPlaybackStats(rule, playback);
+  const counted = !!(lastQuota?.config?.playback?.enabled);
+  const count = counted ? '' : ' · 未计入限额';
+  const today = '今日后台 ' + lanMinutes(p.seconds) + ' 分钟';
+  if (!p.connected) return '后台播放检测暂不可用 · ' + today + count;
+  if (p.error) return '浏览器检测异常 · ' + today + count;
+  if (p.active) {
+    const inferred = p.sources.includes('history') ? '（按最近访问归站）' : '';
+    return '后台播放中' + inferred + ' · ' + today + count;
+  }
+  if (p.foreground) return '前台播放，沿用前台计时 · ' + today + count;
+  if (p.browserAudible) {
+    return (p.unresolved ? '浏览器有音频，但未识别到网站' : '浏览器有音频，但不在本格网站') +
+      ' · ' + today + count;
+  }
+  if (p.browserRunning) return '浏览器当前没有音频 · ' + today + count;
+  return '浏览器未运行 · ' + today + count;
+}
+function quotaPlaybackControl(rule) {
+  const box = document.createElement('div');
+  box.className = 'quota-playback';
+  const status = document.createElement('span');
+  status.className = 'quota-playback-status';
+  status.dataset.quotaPlaybackStatus = quotaRuleId(rule);
+  status.title = '直接读取已打开的 Chrome/Edge，不打开新页面';
+  box.append(status);
+  return box;
 }
 const QUOTA_WEEKDAYS = ["一","二","三","四","五","六","日"];
 const quotaDays = rule => {
@@ -1624,6 +1746,7 @@ function renderQuotaRules() {
     remaining.className = 'quota-rule-remaining';
     remaining.dataset.quotaRemaining = quotaRuleId(rule);
     row.append(label, remaining, remove, dayBox);
+    if (quotaRuleWebsiteMembers(rule).length) row.append(quotaPlaybackControl(rule));
     {
       const members = document.createElement('div'); members.className = 'quota-rule-members';
       row.append(members);
@@ -1774,6 +1897,7 @@ function renderQuotaRules() {
     container.append(row);
   });
   renderQuotaRemaining(lastQuota);
+  renderQuotaPlayback(lastQuota);
 }
 let quotaLockTimer = null;
 function renderQuotaSettings(config, editWindow) {
@@ -1785,6 +1909,7 @@ function renderQuotaSettings(config, editWindow) {
   // 规定时间以外: 应用和进程「只进不出」—— 新增可以, 删除 / 改时长不行;
   // 时间限额总开关始终可关, 避免用户被锁在无法停用限额的状态里。
   const quotaToggle = document.getElementById('quotaEnabled');
+  const playbackToggle = document.getElementById('quotaPlaybackEnabled');
   const overviewToggle = document.getElementById('overviewQuotaSwitch');
   document.getElementById('quotaAddValorant').disabled = !quotaAllowed;
   document.getElementById('quotaAddSteam').disabled = !quotaAllowed;
@@ -1804,8 +1929,13 @@ function renderQuotaSettings(config, editWindow) {
     }, delay);
   }
   if (!quotaDirty) quotaToggle.checked = config.enabled;
+  if (!quotaDirty) playbackToggle.checked = !(config.playback && config.playback.enabled === false);
   overviewToggle.checked = quotaToggle.checked;
   quotaToggle.disabled = overviewToggle.disabled = false;
+  playbackToggle.disabled = !quotaAllowed && playbackToggle.checked;
+  playbackToggle.title = quotaAllowed || !playbackToggle.checked
+    ? '后台播放计入时间限额'
+    : '规定时间以外不能关闭后台播放计时';
   document.getElementById('overviewQuotaSave').disabled = false;
   if (quotaDirty) return;
   quotaRules=(config.rules || []).map(r => ({...r}));
@@ -1816,6 +1946,7 @@ document.getElementById('quotaEnabled').onchange = event => {
   document.getElementById('overviewQuotaSwitch').checked = event.target.checked;
   quotaChanged();
 };
+document.getElementById('quotaPlaybackEnabled').onchange = () => quotaChanged();
 document.getElementById('overviewQuotaSwitch').onchange = event => {
   const toggle = document.getElementById('quotaEnabled');
   toggle.checked = event.target.checked;
@@ -1877,6 +2008,7 @@ async function saveQuotaSettings(options = {}) {
   button.disabled=overviewButton.disabled=true;
   try {
     const result=await api('/api/game-quota','POST',{version:5,enabled:document.getElementById('quotaEnabled').checked,
+      playback:{enabled:document.getElementById('quotaPlaybackEnabled').checked},
       // shared 显式传给后端：后端据此区分「用户主动关掉共享」和「旧页面没提这个字段」
       rules:quotaRules.map(r => ({...r, shared: !!r.shared}))});
     quotaDirty=false;
@@ -1900,6 +2032,10 @@ document.getElementById('quotaSettings').onsubmit=e => { e.preventDefault(); sav
 let lanInfo = null, lanDirty = false, lastQuota = null;
 
 function lanMinutes(sec) { const m = (Number(sec) || 0) / 60; return m >= 100 ? m.toFixed(0) : m.toFixed(1); }
+function pardonTimeText(p) {
+  if (!p || !p.active || !Number(p.until)) return '';
+  return new Date(Number(p.until)).toLocaleString('zh-CN', { hour12: false });
+}
 function lanPoolFor(ruleId) {
   const lv = lanInfo && lanInfo.view;
   if (!lv) return null;
@@ -1919,8 +2055,31 @@ function lanDetailText(list) {
 function lanPoolLine(v) {
   if (!v) return '跨设备 · 还没读到池子';
   const who = v.phoneOnline ? '手机在线' : '手机未连上';
-  return '跨设备 · 电脑 ' + lanMinutes(v.pcUsed) + ' + 手机 ' + lanMinutes(v.phoneUsed) +
+  const base = '跨设备 · 电脑 ' + lanMinutes(v.pcUsed) + ' + 手机 ' + lanMinutes(v.phoneUsed) +
     ' = ' + lanMinutes(v.total) + ' / ' + v.poolMinutes + ' 分钟（' + who + '）';
+  if (v.phoneCellFrozen || v.frozen) {
+    const why = v.phoneCellReason || v.frozenReason;
+    return '手机格子已冻结' + (why ? '（' + why + '）' : '') + ' · ' + base;
+  }
+  return base;
+}
+function renderQuotaPlayback(q) {
+  const playback = q?.playback || null;
+  const rules = new Map((quotaRules || []).map(rule => [quotaRuleId(rule), rule]));
+  for (const status of document.querySelectorAll('[data-quota-playback-status]')) {
+    const rule = rules.get(status.dataset.quotaPlaybackStatus);
+    if (!rule) continue;
+    if (!playback) {
+      status.textContent = '后台播放统计暂不可用';
+      status.className = 'quota-playback-status is-warn';
+      continue;
+    }
+    const stats = quotaPlaybackStats(rule, playback);
+    status.textContent = quotaPlaybackStatus(rule, playback);
+    status.className = 'quota-playback-status' +
+      (stats.active ? ' is-live' :
+        (!stats.connected || stats.error || (stats.browserAudible && !stats.foreground)) ? ' is-warn' : '');
+  }
 }
 function renderQuotaRemaining(q) {
   const rules = new Map((q?.config.rules || []).map(rule => [rule.id, rule]));
@@ -1928,10 +2087,12 @@ function renderQuotaRemaining(q) {
     const id = label.dataset.quotaRemaining;
     const rule = rules.get(id);
     const state = q?.state?.apps?.[id];
+    const pool = rule?.shared && lanInfo?.config?.enabled ? lanPoolFor(id) : null;
     let text = '剩余时间暂不可用';
     if (!rule && !savedQuotaIds.has(id)) text = '保存后开始计时';
     else if (q && q.masterEnabled === false) text = '总开关已关闭，时间限额暂停';
     else if (q && rule && !q.config.enabled) text = '每日限额未开启';
+    else if (pool && (pool.phoneCellFrozen || pool.frozen)) text = '手机格子已冻结，电脑这一份也停止计时';
     else if (state?.activeToday === false) text = '本额度日不生效';
     else if (rule && q.healthy && !q.state?.error && state) {
       if (Number.isFinite(state.remainingSeconds)) {
@@ -1948,13 +2109,16 @@ function renderQuotaRemaining(q) {
 function renderQuotaUsage(q) {
   lastQuota = q || null;
   renderQuotaRemaining(lastQuota);
+  renderQuotaPlayback(lastQuota);
+  const pardonOn = !!q?.phonePardon?.active;
   const quotaStatus = document.getElementById('gameQuotaStatus');
   if (!q) quotaStatus.textContent = '额度读取失败';
   else if (q.masterEnabled === false) quotaStatus.textContent = '总开关已关闭，时间限额暂停';
   else if (!q.config.enabled) quotaStatus.textContent = '每日限额未开启';
   else if (!q.healthy || !q.state) quotaStatus.textContent = '计时器未运行，请检查后台任务';
   else if (q.state.error || (q.state.closeFailures || []).length) quotaStatus.textContent = '额度计时或关闭程序异常，请检查后台任务';
-  else quotaStatus.textContent = '计时器正常 · 前台应用/网页';
+  else quotaStatus.textContent = (pardonOn ? '手机赦免卡生效中 · 冻结/限额暂停执行，计时继续 · ' : '') +
+    (q.config.playback?.enabled ? '前台应用/网页 + 后台播放' : '前台应用/网页');
   const usage = document.getElementById('quotaUsage');
   if (!usage) return;
   usage.replaceChildren();
@@ -1977,7 +2141,16 @@ function renderQuotaUsage(q) {
       !q.healthy || qs?.error || !Number.isFinite(remaining) ? '剩余时间暂不可用' :
       '已用 ' + Math.floor(charged / 60) + ' / ' + limit + ' 分钟，剩余 ' +
       Math.ceil(remaining / 60) + ' 分钟' + (remaining === 0 ? '（已用尽）' : '');
-    const statusText = baseStatus;
+    let statusText = baseStatus;
+    if (pardonOn && q.masterEnabled !== false) {
+      statusText = '手机赦免卡生效中：达到限额也不会关闭程序，用量继续记录';
+    } else if (shared && pool && (pool.phoneCellFrozen || pool.frozen)) {
+      const why = pool.phoneCellReason || pool.frozenReason;
+      statusText = '手机格子已冻结' + (why ? '（' + why + '）' : '') + '，电脑这一份也停止计时';
+    } else if (shared && pool && pool.exhausted) {
+      statusText = '跨设备格子已用尽（电脑 + 手机合计 ' + Math.floor((pool.total || 0) / 60) +
+        ' / ' + pool.poolMinutes + ' 分钟）';
+    }
     if (shared && sharedNames.has(quotaRuleId(rule))) {
       const tag = document.createElement('span');
       tag.className = 'quota-shared-tag';
@@ -2012,7 +2185,10 @@ function renderLan(info) {
   const anyOnline = pools.length ? pools.some(p => p.phoneOnline) : !!v.phoneOnline;
   const latestAt = pools.map(p => p.phoneAt).filter(Boolean).sort().pop() || v.phoneAt;
   const st = document.getElementById('lanStatus');
-  if (!cfg.enabled) st.textContent = '未启用：手机不会上报，两边各记各的；启用后电脑这一份才和手机合成一个池子。';
+  const pardon = v.phonePardon;
+  if (pardon?.active) st.textContent = '手机赦免卡生效中 · 至 ' + pardonTimeText(pardon) +
+    '。电脑端暂停执行冻结时段和时间限额，用量仍会记录。';
+  else if (!cfg.enabled) st.textContent = '未启用：手机不会上报，两边各记各的；启用后电脑这一份才和手机合成一个池子。';
   else if (!anyOnline) st.textContent = '已启用，但手机还没连上。手机和电脑要在同一个 WiFi 下，地址和令牌都要填对。';
   else st.textContent = '已启用 · 手机在线' + (latestAt ? '，最近 ' + new Date(latestAt).toLocaleTimeString('zh-CN', { hour12: false }) + ' 上报过' : '') + '。';
   const detail = document.getElementById('lanDetail'); detail.replaceChildren();
@@ -2021,6 +2197,7 @@ function renderLan(info) {
     d.style.cssText = 'margin:0;font-size:13px;color:' + (color || 'inherit');
     d.textContent = text; detail.append(d);
   };
+  if (pardon?.active) add('手机赦免卡 · 至 ' + pardonTimeText(pardon) + ' · 电脑端暂停冻结/限额拦截', '#28a745');
   if (pools.length) {
     for (const pool of pools) {
       add(pool.name + '：' + lanPoolLine(pool), '#4a9eff');
@@ -2179,10 +2356,10 @@ async function load() {
     // 核心: 决定整页能不能渲染
     Promise.allSettled([api("/api/config"), api("/api/status")]),
     // 次要: 账号/统计/活动 —— 挂了也不该影响首屏
-    Promise.allSettled([api("/api/account"), api("/api/stats"), api("/api/activity"), api("/api/study"), api("/api/game-quota"), api("/api/quota-lan")]),
+    Promise.allSettled([api("/api/account"), api("/api/stats"), api("/api/activity"), api("/api/study"), api("/api/game-quota"), api("/api/quota-lan"), api("/api/phone-taboo")]),
   ]);
   const [c, s] = coreR;
-  const [a, st, act, stu, quota, lan] = extraR;
+  const [a, st, act, stu, quota, lan, phoneTaboo] = extraR;
   if (quota.status === 'fulfilled') {
     lastQuota = quota.value;
     renderQuotaSettings(quota.value.config, quota.value.editWindow);
@@ -2214,10 +2391,14 @@ async function load() {
   if (st.status === "fulfilled" && st.value) stats = st.value.stats;
   if (st.status === "fulfilled" || act.status === "fulfilled") safeRenderStats();
   if (stu.status === "fulfilled" && stu.value) { study = stu.value; renderStudy(); }
+  if (phoneTaboo.status === "fulfilled" && phoneTaboo.value) {
+    phoneTabooState = phoneTaboo.value;
+    renderPhoneTaboo();
+  }
 
   const ok = !!(cfg && status);
   if (ok) dirty = false;
-  const errs = [["配置", c], ["状态", s], ["账号", a], ["统计", st], ["活动", act], ["学习", stu]]
+  const errs = [["配置", c], ["状态", s], ["账号", a], ["统计", st], ["活动", act], ["学习", stu], ["手机禁忌", phoneTaboo]]
     .filter(([, r]) => r.status === "rejected")
     .map(([n, r]) => n + ": " + (r.reason && r.reason.message ? r.reason.message : r.reason));
   return { ok, loaded: cfg || status, err: errs.join("; ") };
@@ -2491,7 +2672,11 @@ function currentWindowEnd() {
   const nowMin = now.getHours() * 60 + now.getMinutes();
   for (const w of (cfg.schedule.windows || [])) {
     const s = toMin(w.start), e = toMin(w.end);
-    if (s === e) continue;
+    if (s === e) {
+      // 00:00–00:00 = 全天, 结束点是次日 00:00
+      if (days.indexOf(dn) >= 0) return atTime(w.end, 1);
+      continue;
+    }
     if (e > s) {
       if (days.indexOf(dn) >= 0 && nowMin >= s && nowMin < e) return atTime(w.end, 0);
     } else if (nowMin >= s) {
@@ -2735,7 +2920,32 @@ function renderForce() {
   const fa = $("#forceArea");
   const forced = status && status.activeReason === "force";
   const adjustment = status?.forceAdjustment;
-  const adjustmentHours = adjustment ? `${adjustment.start}–${adjustment.end}` : "00:00–01:00";
+  const adjustmentHours = adjustment ? `${adjustment.start}–${adjustment.end}` : "23:00–00:00";
+  const adjustLocked = !!(f.enabled && adjustment && !adjustment.allowed);
+  const adjustEditor =
+    `<div class="adjust-row${adjustLocked ? " locked" : ""}">` +
+    `<span class="hint" style="margin:0">🕐 调整时段</span>` +
+    `<input type="time" id="adjustStart" value="${esc(adjustment?.start || "23:00")}" ${adjustLocked ? "disabled" : ""}>` +
+    `<span class="sep">→</span>` +
+    `<input type="time" id="adjustEnd" value="${esc(adjustment?.end || "00:00")}" ${adjustLocked ? "disabled" : ""}>` +
+    `<button class="btn small" id="adjustSave" ${adjustLocked ? "disabled" : ""}>保存</button>` +
+    `<span class="hint" style="margin:0">${adjustLocked ? "强制模式开启中，只能在当前时段内修改" : "每天这个时段才能改限额 / 关闭强制模式"}</span>` +
+    `</div>`;
+  const bindAdjust = () => {
+    const btn = $("#adjustSave");
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      const s = $("#adjustStart").value;
+      const e = $("#adjustEnd").value;
+      if (!s || !e) { toast("请选择开始和结束时间", "err"); return; }
+      if (s === e) { toast("开始和结束不能相同（相同 = 关闭调整时段）", "err"); return; }
+      try {
+        const r = await api("/api/adjust-window", "POST", { start: s, end: e });
+        toast(r.note || "调整时段已保存", "ok");
+        await load();
+      } catch (err) { toast(err.message, "err"); }
+    });
+  };
   const wdTxt = s => s.length >= 7 ? "每天" : s.map(d => WD_CN[d]).join("、");
   const wdShow = wd => { const a = (wd || []).filter(x => x); return a.length ? wdTxt(a) : "跟随屏蔽计划"; };
   const fWds = f.weekdays || [];
@@ -2743,10 +2953,11 @@ function renderForce() {
     const canDisable = adjustment?.allowed === true;
     const heading = forced ? "强制模式生效中" : "强制模式已开启 · 当前未生效";
     const adjustmentStatus = canDisable ? "当前可关闭" : "当前不可关闭";
-    fa.innerHTML =
+    fa.innerHTML = adjustEditor +
       `<div class="note${forced ? " red-note" : ""}"><b>${heading}</b>，按 <b>${wdShow(fWds)}</b> 的计划时段执行。</div>` +
       `<div class="note">调整时段为每天 <b>${esc(adjustmentHours)}</b>，${adjustmentStatus}。修改屏蔽星期或时段前，请先关闭强制模式。${forced ? "生效期间，屏蔽名单和白名单只能收紧，临时解除不可用。" : ""}</div>` +
       (canDisable ? `<button class="btn danger" id="forceOffBtn">🔓 关闭强制模式</button>` : "");
+    bindAdjust();
     const off = $("#forceOffBtn");
     if (off) off.addEventListener("click", async () => {
       if (!confirm("确定关闭强制模式?\n\n关闭后所选星期的屏蔽时段内也不再强制, 恢复为普通屏蔽(可随时关闭屏蔽 / 临时解除)。")) return;
@@ -2761,11 +2972,12 @@ function renderForce() {
   let wdSel = (cfg.schedule && cfg.schedule.days && cfg.schedule.days.length) ? cfg.schedule.days.slice() : [1, 2, 3, 4, 5, 6, 7];
   const prevHtml = () => `按 <b>${wdShow(wdSel)}</b> 的屏蔽时段每周执行。`;
   const wdChips = WD_CN.slice(1).map((n, i) => `<button class="chip${wdSel.indexOf(i + 1) >= 0 ? " on" : ""}" data-wd="${i + 1}">${n}</button>`).join("");
-  fa.innerHTML =
+  fa.innerHTML = adjustEditor +
     `<div class="hint">强制模式只可在每天 ${esc(adjustmentHours)} 的调整时段关闭。</div>` +
     `<div class="fd-row"><span class="hint" style="margin:0">📅 强制星期:</span><div class="chips" id="forceWdChips" style="margin-top:2px">${wdChips}</div></div>` +
     `<div class="note" id="forceDaysPrev">${prevHtml()}</div>` +
     `<button class="btn danger" id="forceOnBtn">🔒 开启强制模式(星期循环, 长期有效)</button>`;
+  bindAdjust();
   const wdEls = document.querySelectorAll("#forceWdChips .chip");
   wdEls.forEach(c => c.addEventListener("click", () => {
     const d = parseInt(c.dataset.wd, 10);
@@ -3687,6 +3899,85 @@ function renderStudy() {
     }
   }
 }
+
+function renderPhoneTaboo() {
+  const view = phoneTabooState;
+  if (!view) return;
+  const config = view.config || {};
+  const ta = $("#phoneTabooItems");
+  if (ta && (!phoneTabooDirty || document.activeElement !== ta)) {
+    ta.value = (Array.isArray(config.items) ? config.items : []).join("\n");
+  }
+  const minutes = $("#phoneTabooMinutes");
+  if (minutes && !phoneTabooDirty) minutes.value = String(config.penalty_min || 30);
+  const freeze = $("#phoneTabooFreeze");
+  if (freeze && !phoneTabooDirty) freeze.checked = config.penalty_freeze !== false;
+  const quota = $("#phoneTabooQuota");
+  if (quota && !phoneTabooDirty) quota.checked = config.penalty_quota !== false;
+
+  const state = $("#phoneTabooState");
+  if (!state) return;
+  let line;
+  if (view.error && view.stale) {
+    line = "⚠ 云端读取失败：" + view.error;
+  } else if (!view.available) {
+    line = "ℹ 手机还没有上报禁忌规则；先在手机完成一次云端同步，再回来编辑（避免空白配置覆盖手机现有卡片）。";
+  } else {
+    const from = view.writtenBy === "pc" ? "电脑版" : "手机";
+    line = "✓ 已同步 " + (view.config.items || []).length + " 张禁忌卡 · 最近由" + from + "更新"
+      + (view.updated ? " · " + view.updated : "");
+  }
+  if (view.pending) line += " · 等待手机拉取";
+  if (view.stale && !view.error) line += " · 当前显示缓存";
+  state.textContent = line;
+  const saveBtn = $("#phoneTabooSaveBtn");
+  if (saveBtn) {
+    saveBtn.disabled = !view.available;
+    saveBtn.title = view.available ? "" : "等手机先同步一次禁忌规则";
+  }
+}
+
+["#phoneTabooItems", "#phoneTabooMinutes", "#phoneTabooFreeze", "#phoneTabooQuota"].forEach(sel => {
+  const el = $(sel);
+  if (!el) return;
+  el.addEventListener("input", () => { phoneTabooDirty = true; });
+  el.addEventListener("change", () => { phoneTabooDirty = true; });
+});
+
+const phoneTabooSaveBtn = $("#phoneTabooSaveBtn");
+if (phoneTabooSaveBtn) phoneTabooSaveBtn.addEventListener("click", async () => {
+  const ta = $("#phoneTabooItems");
+  const items = String(ta ? ta.value : "").split(/\r?\n/)
+    .map(s => s.trim()).filter((s, i, a) => s && a.indexOf(s) === i);
+  const minutes = Number($("#phoneTabooMinutes").value);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    toast("惩罚分钟数需为 1~1440", "err");
+    return;
+  }
+  phoneTabooSaveBtn.disabled = true;
+  const old = phoneTabooSaveBtn.textContent;
+  phoneTabooSaveBtn.textContent = "保存中…";
+  try {
+    const r = await api("/api/phone-taboo", "POST", {
+      items,
+      penalty_min: minutes,
+      penalty_freeze: $("#phoneTabooFreeze").checked,
+      penalty_quota: $("#phoneTabooQuota").checked,
+    });
+    phoneTabooState = Object.assign({}, phoneTabooState || {}, {
+      ok: true, available: true, config: r.config, writtenBy: "pc",
+      updated: new Date().toLocaleString(), pending: !!r.changed, stale: false, error: "",
+    });
+    phoneTabooDirty = false;
+    renderPhoneTaboo();
+    toast(r.note || "手机禁忌规则已保存", "ok");
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    phoneTabooSaveBtn.disabled = !(phoneTabooState && phoneTabooState.available);
+    phoneTabooSaveBtn.textContent = old;
+  }
+});
 
 const studyOpenBtn = $("#studyOpenBtn");
 if (studyOpenBtn) studyOpenBtn.addEventListener("click", () => {

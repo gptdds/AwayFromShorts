@@ -1,4 +1,6 @@
 ﻿# Shared validation/matching for the quota worker and settings API.
+. "$PSScriptRoot\browser-playback.ps1"
+
 function ConvertTo-AfsQuotaDays {
     param($Days)
     if ($null -eq $Days) { return @(1..7) }
@@ -64,6 +66,15 @@ function Test-AfsGameProcess {
     # 常驻桌面组件不是游戏 —— 命中时直接豁免: 既不计数, 也不会在额度耗尽时被连带杀掉。
     if ($Path -match '(?i)[\\/]wallpaper_engine[\\/]') { return $false }
     if ($n -eq 'wallpaper64') { return $false }
+    # 选择器里存下来的可能是安装目录名（例如 pvzge-0.16.1），而不是 exe 名：
+    # 只要可执行文件就在这个名字的目录下，同样算命中，否则这类条目永远匹配不上。
+    if ($Path) {
+        foreach ($entry in @($Config.processes)) {
+            if (-not $entry) { continue }
+            $seg = [regex]::Escape(([string]$entry).Trim())
+            if ($Path -match ('(?i)(^|[\\/])' + $seg + '([\\/]|$)')) { return $true }
+        }
+    }
     if ($Config.includeValorant -and ($n -in @('VALORANT','VALORANT-Win64-Shipping','无畏契约登录器') -or $Path -match '(?i)[\\/]VALORANT[\\/].*\.exe$')) { return $true }
     return ($Config.includeSteam -and ($n -in @('steam','steamwebhelper') -or $Path -match '(?i)[\\/]steamapps[\\/]common[\\/]'))
 }
@@ -198,7 +209,10 @@ function Get-AfsQuotaEditWindow {
     } elseif (-not $QuotaEnabled) {
         $allowed = $true; $unlocked = 'quota-off'; $label = '时间限额已关闭'
     } elseif ($allowed) {
-        $until = $Now.Date.Add($end).ToString('o')
+        # 跨午夜窗口(23:00–00:00)的结束点在次日
+        $endAt = $Now.Date.Add($end)
+        if ($end -le $start) { $endAt = $endAt.AddDays(1) }
+        $until = $endAt.ToString('o')
     }
     if ($null -eq $unlocked -and (Test-Path -LiteralPath $OverridePath)) {
         try {
@@ -308,13 +322,13 @@ function Get-AfsQuotaWebsiteMatches {
 }
 
 # ---------- 网页后台播放 ----------
-# The embedded single-site WebView reports media state to the local WebUI.
-# Foreground browsing keeps using the existing UIA timer, so the two paths
-# do not double-count the same foreground page.
+# Existing Chrome/Edge audio sessions identify audibility. The browser's own
+# tab/media marker and local history identify the custom website. Foreground
+# browsing keeps using the existing UIA timer, so the two paths never
+# double-count a foreground page.
 
 $script:AFS_PLAYBACK_HEARTBEAT_FILE = 'playback-heartbeat.json'
 $script:AFS_PLAYBACK_HISTORY_FILE = 'playback-history.json'
-$script:AFS_PLAYBACK_MONITOR_FILE = 'playback-monitor.json'
 $script:AFS_PLAYBACK_ACTIVE_SECONDS = 15
 $script:AFS_PLAYBACK_CLIENT_SECONDS = 25
 $script:AFS_PLAYBACK_HISTORY_KEEP = 30
@@ -327,70 +341,6 @@ function Get-AfsPlaybackHeartbeatPath {
 function Get-AfsPlaybackHistoryPath {
     param([string]$DataDir = $PSScriptRoot)
     Join-Path $DataDir $script:AFS_PLAYBACK_HISTORY_FILE
-}
-
-function Get-AfsPlaybackMonitorPath {
-    param([string]$DataDir = $PSScriptRoot)
-    Join-Path $DataDir $script:AFS_PLAYBACK_MONITOR_FILE
-}
-
-function ConvertTo-AfsPlaybackMonitorConfig {
-    param($Config)
-    $raw = ConvertTo-AfsHashtable $Config
-    if ($null -eq $raw -or $raw -isnot [hashtable]) { $raw = @{} }
-    $enabled = [bool]($raw.ContainsKey('enabled') -and $raw.enabled)
-    $url = ([string]$raw.url).Trim()
-    $hostName = ''
-    if ($url) { $hostName = ConvertTo-AfsQuotaWebsiteHost $url }
-    if ($enabled -and -not $hostName) { throw '请输入一个有效的 http(s) 网站地址' }
-    $token = ([string]$raw.token).Trim()
-    if ($token -and $token -notmatch '^[A-Za-z0-9_-]{16,64}$') { throw '内嵌监控令牌格式无效' }
-    $openAt = ([string]$raw.openAt).Trim()
-    if ($openAt) {
-        try { $null = [datetime]::Parse($openAt) } catch { $openAt = '' }
-    }
-    return @{
-        version = 1
-        enabled = $enabled
-        url = $url
-        host = $hostName
-        token = $token
-        openAt = $openAt
-        updatedAt = [string]$raw.updatedAt
-    }
-}
-
-function Get-AfsPlaybackMonitorConfig {
-    param([string]$DataDir = $PSScriptRoot)
-    $path = Get-AfsPlaybackMonitorPath $DataDir
-    if (-not (Test-Path -LiteralPath $path)) { return (ConvertTo-AfsPlaybackMonitorConfig @{}) }
-    try {
-        return (ConvertTo-AfsPlaybackMonitorConfig (Read-AfsJson $path))
-    } catch {
-        return (ConvertTo-AfsPlaybackMonitorConfig @{})
-    }
-}
-
-function Save-AfsPlaybackMonitorConfig {
-    param([string]$DataDir = $PSScriptRoot, $Config)
-    $next = ConvertTo-AfsPlaybackMonitorConfig $Config
-    if (-not $next.token) { $next.token = [Guid]::NewGuid().ToString('N') }
-    $next.updatedAt = (Get-Date).ToString('o')
-    Write-AfsJson (Get-AfsPlaybackMonitorPath $DataDir) $next
-    return $next
-}
-
-function Get-AfsPlaybackMonitorView {
-    param([string]$DataDir = $PSScriptRoot)
-    $config = Get-AfsPlaybackMonitorConfig $DataDir
-    return @{
-        enabled = [bool]$config.enabled
-        url = [string]$config.url
-        host = [string]$config.host
-        tokenSet = [bool]$config.token
-        openAt = [string]$config.openAt
-        updatedAt = [string]$config.updatedAt
-    }
 }
 
 function Get-AfsPlaybackAge {
@@ -420,10 +370,51 @@ function ConvertTo-AfsPlaybackReports {
             title = $title
             playing = [bool]$report.playing
             background = [bool]$report.background
+            source = ([string]$report.source).Trim()
+            browser = ([string]$report.browser).Trim()
+            profile = ([string]$report.profile).Trim()
         }
         if ($out.Count -ge 32) { break }
     }
     return @($out)
+}
+
+function ConvertTo-AfsPlaybackMeta {
+    param($Meta)
+    $out = @{
+        source = ''
+        browserRunning = $false
+        browserAudible = $false
+        browsers = @()
+        unresolved = @()
+        error = ''
+    }
+    if ($null -eq $Meta -or $Meta -isnot [hashtable]) { return $out }
+    $out.source = ([string]$Meta.source).Trim()
+    $out.browserRunning = [bool]$Meta.browserRunning
+    $out.browserAudible = [bool]$Meta.browserAudible
+    $out.error = ([string]$Meta.error).Trim()
+    foreach ($item in @($Meta.browsers)) {
+        if ($null -eq $item -or $item -isnot [hashtable]) { continue }
+        $out.browsers += @{
+            browser = ([string]$item.browser).Trim()
+            profile = ([string]$item.profile).Trim()
+            processId = [int]$item.processId
+            audible = [bool]$item.audible
+            resolved = [bool]$item.resolved
+        }
+        if ($out.browsers.Count -ge 16) { break }
+    }
+    foreach ($item in @($Meta.unresolved)) {
+        if ($null -eq $item -or $item -isnot [hashtable]) { continue }
+        $out.unresolved += @{
+            browser = ([string]$item.browser).Trim()
+            profile = ([string]$item.profile).Trim()
+            processId = [int]$item.processId
+        }
+        if ($out.unresolved.Count -ge 16) { break }
+    }
+    return $out
 }
 
 function Read-AfsPlaybackHeartbeat {
@@ -441,6 +432,7 @@ function Read-AfsPlaybackHeartbeat {
             $empty.clients[[string]$id] = @{
                 at = [string]$client.at
                 reports = @(ConvertTo-AfsPlaybackReports $client.reports)
+                meta = (ConvertTo-AfsPlaybackMeta $client.meta)
             }
         }
     } catch { }
@@ -452,13 +444,15 @@ function Save-AfsPlaybackHeartbeat {
         [string]$DataDir = $PSScriptRoot,
         [string]$ClientId,
         $Reports,
-        [datetime]$Now = (Get-Date)
+        [datetime]$Now = (Get-Date),
+        [hashtable]$Meta = @{}
     )
     if ($ClientId -notmatch '^[A-Za-z0-9_-]{8,64}$') { throw '播放监控标识无效' }
     $state = Read-AfsPlaybackHeartbeat $DataDir
     $state.clients[$ClientId] = @{
         at = $Now.ToString('o')
         reports = @(ConvertTo-AfsPlaybackReports $Reports)
+        meta = (ConvertTo-AfsPlaybackMeta $Meta)
     }
     foreach ($id in @($state.clients.Keys)) {
         $age = Get-AfsPlaybackAge $state.clients[$id].at $Now
@@ -475,14 +469,18 @@ function Get-AfsPlaybackSnapshot {
     $state = Read-AfsPlaybackHeartbeat $DataDir
     $connected = $false
     $latestAt = ''
+    $latestAge = [double]::PositiveInfinity
+    $latestMeta = ConvertTo-AfsPlaybackMeta $null
     $byHost = @{}
     foreach ($id in @($state.clients.Keys)) {
         $client = $state.clients[$id]
         $age = Get-AfsPlaybackAge $client.at $Now
         if ($age -lt -10 -or $age -gt $script:AFS_PLAYBACK_CLIENT_SECONDS) { continue }
         $connected = $true
-        if (-not $latestAt -or (Get-AfsPlaybackAge $client.at $Now) -lt (Get-AfsPlaybackAge $latestAt $Now)) {
+        if ($age -lt $latestAge) {
+            $latestAge = $age
             $latestAt = [string]$client.at
+            $latestMeta = ConvertTo-AfsPlaybackMeta $client.meta
         }
         if ($age -gt $script:AFS_PLAYBACK_ACTIVE_SECONDS) { continue }
         foreach ($report in @($client.reports)) {
@@ -495,6 +493,8 @@ function Get-AfsPlaybackSnapshot {
                     title = [string]$report.title
                     background = $false
                     tabIds = @()
+                    sources = @()
+                    browsers = @()
                     at = [string]$latestAt
                 }
             }
@@ -502,6 +502,12 @@ function Get-AfsPlaybackSnapshot {
             $item.background = [bool]($item.background -or $report.background)
             if ([int]$report.tabId -gt 0 -and [int]$report.tabId -notin @($item.tabIds)) {
                 $item.tabIds = @($item.tabIds) + @([int]$report.tabId)
+            }
+            if ($report.source -and [string]$report.source -notin @($item.sources)) {
+                $item.sources = @($item.sources) + @([string]$report.source)
+            }
+            if ($report.browser -and [string]$report.browser -notin @($item.browsers)) {
+                $item.browsers = @($item.browsers) + @([string]$report.browser)
             }
             if (-not $item.title -and $report.title) { $item.title = [string]$report.title }
         }
@@ -514,7 +520,50 @@ function Get-AfsPlaybackSnapshot {
         active = $active
         activeHosts = @($active | ForEach-Object { $_.host })
         backgroundHosts = @($active | Where-Object { $_.background } | ForEach-Object { $_.host })
+        source = [string]$latestMeta.source
+        browserRunning = [bool]$latestMeta.browserRunning
+        browserAudible = [bool]$latestMeta.browserAudible
+        browsers = @($latestMeta.browsers)
+        unresolved = @($latestMeta.unresolved)
+        error = [string]$latestMeta.error
     }
+}
+
+function Update-AfsBrowserPlaybackHeartbeat {
+    param(
+        [string]$DataDir = $PSScriptRoot,
+        [object[]]$Rules = @(),
+        [hashtable]$Previous = @{},
+        [datetime]$Now = (Get-Date)
+    )
+    $domains = @($Rules | ForEach-Object {
+        Get-AfsQuotaWebsiteDomains $_
+    } | Where-Object { $_ } | Sort-Object -Unique)
+    try {
+        $live = Get-AfsBrowserPlaybackSnapshot -Domains $domains -Previous $Previous -Now $Now
+    } catch {
+        $live = @{
+            sampledAt = $Now.ToString('o')
+            browserRunning = $false
+            browserAudible = $false
+            browsers = @()
+            reports = @()
+            unresolved = @()
+            previous = @{}
+            error = $_.Exception.Message
+        }
+    }
+    $meta = @{
+        source = 'chrome-edge'
+        browserRunning = [bool]$live.browserRunning
+        browserAudible = [bool]$live.browserAudible
+        browsers = @($live.browsers)
+        unresolved = @($live.unresolved)
+        error = [string]$live.error
+    }
+    Save-AfsPlaybackHeartbeat -DataDir $DataDir -ClientId 'desktop-browser' `
+        -Reports @($live.reports) -Now $Now -Meta $meta | Out-Null
+    return $live
 }
 
 function Get-AfsPlaybackRuleHostMap {
@@ -539,28 +588,6 @@ function Get-AfsPlaybackTargetIds {
         }
     }
     return @($ids)
-}
-
-function Get-AfsPlaybackCloseTabs {
-    param($Reports, [hashtable]$Config, $State, [datetime]$Now = (Get-Date))
-    $closeTabs = @()
-    if ($null -eq $Config -or -not $Config.enabled -or $null -eq $State -or -not $State.apps) { return @() }
-    $exhausted = @($Config.rules | Where-Object {
-        (Test-AfsQuotaRuleActive $_ $Now) -and
-        $State.apps.ContainsKey([string]$_.id) -and
-        [bool]$State.apps[[string]$_.id].exhausted -and
-        ($_.type -eq 'website' -or @($_.websites | Where-Object { $_ }).Count)
-    })
-    $countBackground = [bool]($Config.playback -and $Config.playback.enabled)
-    foreach ($report in @($Reports)) {
-        if (-not $report.playing -or [int]$report.tabId -le 0) { continue }
-        if ($report.background -and -not $countBackground) { continue }
-        if (@(Get-AfsQuotaWebsiteMatches $report.host $exhausted).Count -and
-            [int]$report.tabId -notin $closeTabs) {
-            $closeTabs += [int]$report.tabId
-        }
-    }
-    return @($closeTabs)
 }
 
 function Read-AfsPlaybackHistory {
@@ -659,7 +686,12 @@ function Get-AfsPlaybackView {
         last7Seconds = [Math]::Round($last7Seconds, 1)
         days = @($days)
         hosts = @($hosts)
-        monitor = Get-AfsPlaybackMonitorView $DataDir
+        source = [string]$snapshot.source
+        browserRunning = [bool]$snapshot.browserRunning
+        browserAudible = [bool]$snapshot.browserAudible
+        browsers = @($snapshot.browsers)
+        unresolved = @($snapshot.unresolved)
+        error = [string]$snapshot.error
     }
 }
 
@@ -745,16 +777,20 @@ function Update-AfsAppQuotaState {
             foreach ($target in $targets) { $used += [double]$State.targets[$target] }
             $phoneUsed=0.0
             $limitMinutes=[int]$r.dailyMinutes
+            $poolFrozen=$false
             if ($r.ContainsKey('shared') -and [bool]$r.shared) {
                 if ($null -ne $SharedPools -and $SharedPools.ContainsKey([string]$r.id)) {
                     $pool=$SharedPools[[string]$r.id]
                     $phoneUsed=[double]$pool.usedSeconds
                     if ([int]$pool.minutes -gt 0) { $limitMinutes=[int]$pool.minutes }
+                    if ($pool.ContainsKey('frozen')) { $poolFrozen=[bool]$pool.frozen }
                 } else {
                     $phoneUsed=[double]$SharedUsedSeconds
                     if ($PoolMinutes -gt 0) { $limitMinutes=[int]$PoolMinutes }
                 }
             }
+            # 手机那边把格子冻结了，电脑这一份也不再继续计时，避免两边各算各的。
+            if ($poolFrozen) { continue }
             $room=[double]$limitMinutes*60-$used-$phoneUsed
             # 共享池：本地能再记多少，取决于池子里还剩多少，不只是本地还剩多少。
             $add=[Math]::Min($Elapsed,[Math]::Max(0.0,$room))
@@ -774,11 +810,13 @@ function Update-AfsAppQuotaState {
         foreach ($target in @(Get-AfsQuotaTargetIds $r)) { $used += [double]$State.targets[$target] }
         $phoneUsed=0.0
         $limitMinutes=[int]$r.dailyMinutes
+        $poolFrozen=$false
         if ($r.ContainsKey('shared') -and [bool]$r.shared) {
             if ($null -ne $SharedPools -and $SharedPools.ContainsKey([string]$r.id)) {
                 $pool=$SharedPools[[string]$r.id]
                 $phoneUsed=[double]$pool.usedSeconds
                 if ([int]$pool.minutes -gt 0) { $limitMinutes=[int]$pool.minutes }
+                if ($pool.ContainsKey('frozen')) { $poolFrozen=[bool]$pool.frozen }
             } else {
                 $phoneUsed=[double]$SharedUsedSeconds
                 if ($PoolMinutes -gt 0) { $limitMinutes=[int]$PoolMinutes }
@@ -786,17 +824,23 @@ function Update-AfsAppQuotaState {
         }
         $limit=[int]$limitMinutes*60
         $charged=$used
-        if ($r.ContainsKey('shared') -and [bool]$r.shared) {
+        $isShared=($r.ContainsKey('shared') -and [bool]$r.shared)
+        if ($isShared) {
             $charged=$used+$phoneUsed
         }
         $remaining=[Math]::Max(0.0,$limit-$charged)
+        if ($isShared -and $poolFrozen) {
+            $remaining=0.0
+            $charged=$limit
+        }
         $State.apps[$r.id]=@{
             usedSeconds=$used
             limitSeconds=$limit
             remainingSeconds=$remaining
-            exhausted=($activeToday -and $remaining -le 0)
+            exhausted=($activeToday -and ($remaining -le 0 -or ($isShared -and $poolFrozen)))
             chargedSeconds=$charged
-            shared=($r.ContainsKey('shared') -and [bool]$r.shared)
+            shared=$isShared
+            frozen=($isShared -and $poolFrozen)
             activeToday=$activeToday
             days=@($r.days)
             playbackSeconds=if ($State.playback.ContainsKey([string]$r.id)) { [double]$State.playback[[string]$r.id] } else { 0.0 }

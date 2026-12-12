@@ -58,3 +58,11 @@ $script:testConfig.blockWebsites = $false
 $script:testConfig.browser.urlBlock = $false
 $r = Invoke-AfsEnforce -Config $script:testConfig
 Assert-Test ($r.killed -contains 'chrome(123)' -and $r.killed.Count -eq 1) 'Minute engine also honors Chrome blacklist without killing whitelisted Edge'
+
+# URLBlocklist filter syntax: Chrome rejects "*://" (wildcard scheme) silently.
+$patterns = @(ConvertTo-AfsUrlPatterns -Domains @('douyin.com','linux.do/t/topic/434836'))
+Assert-Test (@($patterns | Where-Object { $_ -match '\*://' }).Count -eq 0) 'URLBlocklist patterns do not use the unsupported *:// scheme'
+Assert-Test ($patterns -contains 'douyin.com') 'Plain host rule covers the domain and its subdomains'
+Assert-Test ($patterns -contains 'linux.do/t/topic/434836') 'Path rule keeps host and path'
+$single = @(ConvertTo-AfsUrlPatterns -Domains @('www.youtube.com'))
+Assert-Test ($single.Count -eq 1 -and $single[0] -eq 'www.youtube.com') 'Single allowlist entry stays a whole host, not its first character'

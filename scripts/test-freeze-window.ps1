@@ -1,4 +1,4 @@
-# Offline regression for desktop freeze periods.
+﻿# Offline regression for desktop freeze periods.
 # Covers weekday ownership across midnight, the freeze master switch,
 # stronger freeze reasons, persistence, and force-mode tighten-only storage.
 
@@ -66,14 +66,31 @@ try {
     Check 'force still freezes apps while ordinary freeze is paused' (Test-AfsProcessFreezeActive -Config $cfg -State $forced)
     Check 'configured force stays inactive outside the window' (-not (Test-AfsForceActive -Config $cfg -Now $tueAfter).active)
     $cfg.schedule.days = @(1..7)
-    $cfg.schedule.windows = @(@{start='00:00'; end='06:00'})
+    $cfg.schedule.windows = @(@{start='22:00'; end='06:00'})
     $cfg.force.weekdays = @(1..7)
     $midnight = $tueEarly.Date
-    $adjustment = Get-AfsForceAdjustmentWindow -Now $midnight
-    Check 'adjustment opens at midnight even while force is active' ($adjustment.allowed -and (Test-AfsForceActive -Config $cfg -Now $midnight).active)
-    Check 'adjustment remains open through 00:59:59' ((Get-AfsForceAdjustmentWindow -Now $midnight.AddHours(1).AddSeconds(-1)).allowed)
-    Check 'adjustment closes at 01:00 while force remains active' (-not (Get-AfsForceAdjustmentWindow -Now $midnight.AddHours(1)).allowed -and (Test-AfsForceActive -Config $cfg -Now $midnight.AddHours(1)).active)
+    $lateNight = $midnight.AddHours(23)
+    $adjustment = Get-AfsForceAdjustmentWindow -Now $lateNight
+    Check 'adjustment opens at 23:00 even while force is active' ($adjustment.allowed -and (Test-AfsForceActive -Config $cfg -Now $lateNight).active)
+    Check 'adjustment remains open through 23:59:59' ((Get-AfsForceAdjustmentWindow -Now $midnight.AddDays(1).AddSeconds(-1)).allowed)
+    Check 'adjustment closes at midnight while force remains active' (-not (Get-AfsForceAdjustmentWindow -Now $midnight.AddDays(1)).allowed -and (Test-AfsForceActive -Config $cfg -Now $midnight.AddDays(1)).active)
     Check 'end of freeze at 06:00 does not reopen adjustment' (-not (Get-AfsForceAdjustmentWindow -Now $midnight.AddHours(6)).allowed -and -not (Test-AfsForceActive -Config $cfg -Now $midnight.AddHours(6)).active)
+
+    # 自定义调整时段（adjust-window.json）
+    $afsAdjustJson = "$tempDir\adjust-window.json"
+    [IO.File]::WriteAllText($afsAdjustJson, '{ "start": "22:30", "end": "01:15" }', (New-Object System.Text.UTF8Encoding($false)))
+    $env:AFS_ADJUST_WINDOW_FILE = $afsAdjustJson
+    try {
+        $custom = Get-AfsAdjustmentWindow -Now $midnight.AddHours(22).AddMinutes(45)
+        Check 'custom adjustment window opens at 22:30' ($custom.allowed -and $custom.start -eq '22:30' -and $custom.end -eq '01:15')
+        Check 'custom adjustment window stays open after midnight' ((Get-AfsAdjustmentWindow -Now $midnight.AddDays(1).AddMinutes(30)).allowed)
+        Check 'custom adjustment window closes at 01:15' (-not (Get-AfsAdjustmentWindow -Now $midnight.AddDays(1).AddMinutes(75)).allowed)
+        [IO.File]::WriteAllText($afsAdjustJson, '{ "start": "00:00", "end": "00:00" }', (New-Object System.Text.UTF8Encoding($false)))
+        Check 'equal start and end closes the window' (-not (Get-AfsAdjustmentWindow -Now $midnight.AddHours(12)).allowed)
+    } finally {
+        Remove-Item Env:\AFS_ADJUST_WINDOW_FILE -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $afsAdjustJson -Force -ErrorAction SilentlyContinue
+    }
     $cfg.schedule.days = @(1)
     $cfg.schedule.windows = @(@{ start = '23:00'; end = '01:00' })
     $cfg.force.enabled = $false

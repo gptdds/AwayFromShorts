@@ -25,6 +25,7 @@ copy /y "%SRC%src\core.ps1"             "%APP%\src\" >nul
 copy /y "%SRC%src\awayfromshorts.ps1"   "%APP%\src\" >nul
 copy /y "%SRC%src\game-quota.ps1" "%APP%\src\" >nul
 copy /y "%SRC%src\quota-rules.ps1" "%APP%\src\" >nul
+copy /y "%SRC%src\browser-playback.ps1" "%APP%\src\" >nul
 copy /y "%SRC%src\register-game-quota-task.ps1" "%APP%\src\" >nul
 copy /y "%SRC%src\webui.ps1"            "%APP%\src\" >nul
 copy /y "%SRC%src\uninstall.ps1"        "%APP%\src\" >nul

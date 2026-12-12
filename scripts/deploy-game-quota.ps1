@@ -11,7 +11,7 @@ if (-not (Test-Path (Join-Path $appSrc 'webui.ps1'))) { throw 'AwayFromShorts is
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Stop-ScheduledTask -TaskName 'AwayFromShorts-GameQuota' -ErrorAction SilentlyContinue
 Stop-ScheduledTask -TaskName 'AwayFromShorts-WebUI' -ErrorAction SilentlyContinue
-foreach ($file in @('game-quota.ps1','quota-rules.ps1','quota-ledger.ps1','quota-lan.ps1','register-game-quota-task.ps1','webui.ps1','web\index.html','uninstall.ps1')) {
+foreach ($file in @('game-quota.ps1','quota-rules.ps1','browser-playback.ps1','quota-ledger.ps1','quota-lan.ps1','register-game-quota-task.ps1','webui.ps1','web\index.html','uninstall.ps1')) {
     $dest = Join-Path $appSrc $file
     if (Test-Path $dest) { Copy-Item -LiteralPath $dest -Destination "$dest.bak-$stamp" }
     Copy-Item -LiteralPath (Join-Path $root "src\$file") -Destination $dest -Force

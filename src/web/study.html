@@ -315,6 +315,9 @@ svg{display:block}
 .goal:hover{box-shadow:var(--sh-2)}
 .goal.is-done{background:linear-gradient(180deg,#fbfefd,#fff);border-color:var(--green-line)}
 .goal.is-late{border-color:var(--red-line)}
+.goal.is-paused{background:linear-gradient(180deg,#fafbfe,#fff);border-color:var(--line);border-style:dashed}
+.goal.is-paused .gname{color:var(--ink-3)}
+.goal.is-paused .bar>i{filter:grayscale(.55);opacity:.55}
 .goal-top{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
 .gdot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;box-shadow:0 0 0 3px rgba(37,99,235,.08)}
 .gname{font-weight:720;font-size:15px;letter-spacing:-.25px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -323,6 +326,7 @@ svg{display:block}
 .badge.now{background:var(--brand-soft);color:var(--brand-ink)}
 .badge.late{background:var(--red-soft);color:var(--red-ink)}
 .badge.fix{background:var(--amber-soft);color:var(--amber-ink);font-size:10px;padding:1px 5px;margin-left:5px}
+.badge.pause{background:var(--line-2);color:var(--ink-3)}
 .goal-tools{margin-left:auto;display:flex;gap:2px;flex:0 0 auto}
 
 .bar{height:6px;background:var(--line-2);border-radius:999px;overflow:hidden;margin-bottom:9px}
@@ -356,6 +360,12 @@ svg{display:block}
 .done-sec{margin-top:18px}
 .done-h{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:750;letter-spacing:.4px;color:var(--ink-3);text-transform:uppercase;margin-bottom:10px}
 .done-h .cnt{background:var(--green-soft);color:var(--green-ink);border-radius:999px;font-size:10.5px;min-width:18px;height:18px;display:grid;place-items:center;padding:0 6px}
+.done-h .cnt.pause{background:var(--line-2);color:var(--ink-3)}
+.pause-note{
+  display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-3);
+  background:var(--surface-2);border:1px dashed var(--line);border-radius:var(--r-md);padding:9px 11px;
+}
+.pause-note .btn{margin-left:auto}
 
 .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin-top:18px}
 .stat{
@@ -390,6 +400,7 @@ svg{display:block}
 .board-grid{display:grid;grid-template-columns:1fr;gap:12px}
 .bcard{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:16px;box-shadow:var(--sh-1)}
 .bcard.is-done{background:linear-gradient(180deg,#fbfefd,#fff);border-color:var(--green-line)}
+.bcard.is-paused{border-style:dashed;background:linear-gradient(180deg,#fafbfe,#fff)}
 .ring-row{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 .ring{position:relative;width:92px;height:92px;flex:0 0 auto}
 .ring svg{transform:rotate(-90deg)}
@@ -671,6 +682,7 @@ svg{display:block}
         <div class="card focus-card" id="focusCard" data-sp-bindable="database" data-sp-database-id="v3qalVwAq3UxCQv7MGWK44"></div>
         <div class="goal-grid" id="todayList" data-sp-bindable="database" data-sp-database-id="0bGK9KsEEiWn1pc5rpkt0x"></div>
         <div id="doneSection"></div>
+        <div id="pausedSection"></div>
         <div class="stats" id="todayStats"></div>
         <div id="weekRhythm"></div>
         <button class="add-tile" data-addgoal="1">＋ 新建学习目标</button>
@@ -888,7 +900,11 @@ svg{display:block}
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {})
     }).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) {
+        return r.json().catch(function () { return null; }).then(function (j) {
+          throw new Error((j && j.error) || ("HTTP " + r.status));
+        });
+      }
       return r.json();
     }).then(function (j) {
       if (!j || j.ok === false) throw new Error((j && j.error) || "本机接口错误");
@@ -1090,6 +1106,7 @@ var ICONS = {
   user:     { c:[["circle",{cx:12,cy:8,r:3.6}],["path",{d:"M4.5 20a7.5 7.5 0 0 1 15 0"}]] },
   flame:    { filled:true, c:[["path",{d:"M13.5.67s.74 2.65.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l.03-.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5.67zM11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-.36 3.6-1.21 4.62-2.58.39 1.29.59 2.65.59 4.04 0 2.65-2.15 4.8-4.8 4.8z"}]] },
   check:    { w:2.8, c:[["path",{d:"M20 6 9 17l-5-5"}]] },
+  pause:    { c:[["rect",{x:7,y:4,width:3.5,height:16,rx:1.2}],["rect",{x:13.5,y:4,width:3.5,height:16,rx:1.2}]] },
   alert:    { w:2.2, c:[["path",{d:"M12 9v4"}],["path",{d:"M12 17h.01"}],["circle",{cx:12,cy:12,r:9}]] },
   edit:     { c:[["path",{d:"M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"}]] },
   trash:    { c:[["path",{d:"M3 6h18"}],["path",{d:"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"}],["path",{d:"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"}]] },
@@ -1127,6 +1144,18 @@ var S = { goals:[], archived:[], archivedLogs:[], logs:[], notes:{}, focus:[], r
 var syncState = "busy";
 var lastSyncAt = null;
 var ui = { tab:"weekly", weekOffset:0, noteWeek:null, noteDirty:false, logsOpen:{}, editing:null, color:COLORS[0], bound:false };
+/* 暂停/恢复目标只在电脑版统一调整时段内开放；服务端同样会校验。 */
+var pauseWindow = { allowed:null, start:"00:00", end:"01:00" };
+function pauseWindowText(){ return "每天 " + pauseWindow.start + "–" + pauseWindow.end; }
+function loadPauseWindow(){
+  if(!window.fetch) return;
+  fetch("/api/study/adjust-window", { cache:"no-store" }).then(function(r){ return r.json(); }).then(function(j){
+    if(!j || j.ok === false) return;
+    pauseWindow.allowed = !!j.allowed;
+    if(j.start) pauseWindow.start = j.start;
+    if(j.end) pauseWindow.end = j.end;
+  }).catch(function(){});
+}
 
 /* ============================ 5. 数据层 ============================ */
 function getDB(){
@@ -1289,6 +1318,7 @@ function normGoal(r){
     total:Number(r["总量"]) || 0,
     daily:Number(r["每日默认量"]) || 0,
     archived:!!r["已归档"],
+    paused:!!r["已暂停"],
     base:Number(r["已完成量"]) || 0,
     deadline:toDay(r["截止日"]),
     color:COLORS.indexOf(c)>=0 ? c : COLORS[0],
@@ -1391,6 +1421,7 @@ function goalProps(g){
   p["总量"] = { number:g.total };
   p["每日默认量"] = { number:g.daily||0 };
   p["已归档"] = { checkbox:!!g.archived };
+  p["已暂停"] = { checkbox:!!g.paused };
   p["已完成量"] = { number:g.base||0 };
   p["截止日"] = { date:g.deadline };
   p["配色"] = { text:g.color };
@@ -1616,6 +1647,7 @@ function groupToday(){
   var miss = [], rest = [], pend = [];
   S.goals.forEach(function(g){
     if(isComplete(g)) return;
+    if(g.paused) return;
     if(missedYesterday(g)){
       if(isRestDay(g.id, y, dateSetOf(g.id))) rest.push(g);
       else miss.push(g);
@@ -1711,16 +1743,21 @@ function renderHero(){
     if($("topSub")) $("topSub").textContent = "正在连接…";
     return;
   }
-  var active = 0, checked = 0, t = today();
+  var active = 0, paused = 0, checked = 0, t = today();
   S.goals.forEach(function(g){
-    if(!isComplete(g)){ active++; if(hasLogOn(g.id,t)) checked++; }
+    if(isComplete(g)) return;
+    if(g.paused){ paused++; return; }
+    active++; if(hasLogOn(g.id,t)) checked++;
   });
   mount(box, [
     el("span", { class:"chip" }, ["进行中 ", el("b", { class:"num", text:String(active) }), " 个"]),
+    paused > 0 ? el("span", { class:"chip" }, ["已暂停 ", el("b", { class:"num", text:String(paused) }), " 个"]) : null,
     el("span", { class:"chip" }, ["今日 ", el("b", { class:"num", text:active>0 ? checked+" / "+active : "—" })]),
     el("span", { class:"chip" }, ["累计 ", el("b", { class:"num", text:String(S.logs.length) }), " 条"])
   ]);
-  if($("topSub")) $("topSub").textContent = active>0 ? (checked===active ? "今天已全部打卡" : "还有 "+(active-checked)+" 个待打卡") : "所有目标已达成";
+  if($("topSub")) $("topSub").textContent = active>0
+    ? (checked===active ? "今天已全部打卡" : "还有 "+(active-checked)+" 个待打卡")
+    : (paused>0 ? "目标已暂停，不计入今日待打卡" : "所有目标已达成");
 }
 
 /* ---------- 今日 ---------- */
@@ -1754,6 +1791,7 @@ function alertCard(g, kind){
 
 function goalBadge(g){
   if(isComplete(g)) return el("span", { class:"badge ok", text:"已完成" });
+  if(g.paused) return el("span", { class:"badge pause", text:"已暂停" });
   if(isOverdue(g)) return el("span", { class:"badge late", text:"已逾期" });
   if(hasLogOn(g.id, today())) return el("span", { class:"badge now", text:"今日已打卡" });
   return null;
@@ -1765,6 +1803,7 @@ function goalCard(g){
   var pct = g.total > 0 ? Math.min(100, Math.round(done / g.total * 100)) : 0;
   var checked = hasLogOn(g.id, t);
   var late = isOverdue(g);
+  var paused = !!g.paused;
   var st = streakOf(g.id);
   var sug = suggestOf(g);
   var complete = isComplete(g);
@@ -1774,6 +1813,9 @@ function goalCard(g){
     el("span", { class:"gname", text:g.name }),
     goalBadge(g),
     el("div", { class:"goal-tools" }, [
+      complete ? null : el("button", { class:"btn btn-ghost btn-sm", "data-pause":g.id,
+        text:paused ? "恢复" : "暂停", "aria-label":paused ? "恢复目标" : "暂停目标",
+        title:(paused ? "恢复" : "暂停") + "目标（仅限" + pauseWindowText() + " 调整时段）" }),
       el("button", { class:"btn btn-ghost btn-sm", "data-default":g.id, text:"默认量", "aria-label":"修改每日默认量" }),
       el("button", { class:"icon-btn", "data-edit":g.id, "aria-label":"编辑目标" }, [ico("edit",15)]),
       el("button", { class:"icon-btn danger", "data-del":g.id, "aria-label":"删除目标" }, [ico("trash",15)])
@@ -1791,7 +1833,7 @@ function goalCard(g){
     st > 0 ? el("span", { class:"streak" }, [ico("flame",12), el("span", { class:"num", text:String(st) }), " 天"]) : null
   ]);
 
-  var card = el("div", { class:"goal" + (complete ? " is-done" : "") + (late ? " is-late" : "") }, [
+  var card = el("div", { class:"goal" + (complete ? " is-done" : "") + (late && !paused ? " is-late" : "") + (paused ? " is-paused" : "") }, [
     head,
     el("div", { class:"bar" }, [el("i", { style:{ width:pct + "%", background:g.color } })]),
     meta
@@ -1799,6 +1841,16 @@ function goalCard(g){
 
   if(complete){
     card.appendChild(el("div", { class:"total-note" }, [ico("check",14), "目标已达成，共投入 " + trimNum(done) + " " + g.unit]));
+    return card;
+  }
+
+  if(paused){
+    card.appendChild(el("div", { class:"pause-note" }, [
+      ico("pause",14),
+      el("span", { text:"已暂停 · 不催打卡，也不计入学习闸门" }),
+      el("button", { class:"btn btn-primary btn-sm", "data-pause":g.id, text:"恢复目标",
+        title:"恢复目标（仅限" + pauseWindowText() + " 调整时段）" })
+    ]));
     return card;
   }
 
@@ -1861,13 +1913,16 @@ function renderToday(){
   var d = parseDate(t);
   var sub = (d.getMonth()+1) + " 月 " + d.getDate() + " 日 · 周" + DAY_CN[(d.getDay()+6)%7];
   var gp = groupToday();
-  var active = S.goals.filter(function(g){ return !isComplete(g); });
+  var active = S.goals.filter(function(g){ return !isComplete(g) && !g.paused; });
+  var paused = S.goals.filter(function(g){ return !isComplete(g) && g.paused; });
 
   var left = active.filter(function(g){ return !hasLogOn(g.id, t); }).length;
   if($("todaySub")){
     $("todaySub").textContent = S.goals.length === 0
       ? sub + " · 还没有目标"
-      : (active.length === 0 ? sub + " · 全部达成" : sub + " · " + left + " 个待打卡");
+      : (active.length === 0
+          ? sub + (paused.length > 0 ? " · " + paused.length + " 个目标已暂停" : " · 全部达成")
+          : sub + " · " + left + " 个待打卡" + (paused.length > 0 ? " · " + paused.length + " 个已暂停" : ""));
   }
 
   /* 今天要处理 */
@@ -1878,6 +1933,8 @@ function renderToday(){
       el("div", null, [el("b", { text:"还没有目标。" }), "点「新建目标」，从一件有终点的事开始。"]),
       el("div", { class:"tiny", style:{ marginTop:"4px" }, text:"比如：背完 2000 个单词、读完一本 440 页的书" })
     ]));
+  }else if(active.length === 0 && paused.length > 0){
+    zone.push(el("div", { class:"banner-ok" }, [ico("pause",16), "进行中的目标都已暂停，不计入今日待打卡。可在下方随时恢复。"]));
   }else if(active.length === 0){
     zone.push(el("div", { class:"banner-ok" }, [ico("check",16), "所有目标都已达成。去「看板」回顾，或新建下一个。"]));
   }else if(gp.miss.length === 0 && gp.rest.length === 0 && gp.pend.length === 0){
@@ -1897,7 +1954,7 @@ function renderToday(){
     if(hasLogOn(g.id, t)) done.push(g); else pend.push(g);
   });
   if(active.length === 0){
-    mount($("todayList"), el("div", { class:"empty", text:"暂无进行中的目标。" }));
+    mount($("todayList"), el("div", { class:"empty", text:paused.length > 0 ? "进行中的目标都已暂停，不计入今日待打卡。" : "暂无进行中的目标。" }));
   }else if(pend.length === 0){
     mount($("todayList"), el("div", { class:"empty", text:"今天的都打完了，下面可以看已打卡的目标。" }));
   }else{
@@ -1913,6 +1970,23 @@ function renderToday(){
       el("div", { class:"done-h" }, ["今日已打卡", el("span", { class:"cnt", text:String(done.length) })]),
       el("div", { class:"goal-grid" }, done.map(goalCard))
     ]));
+  }
+
+  /* 已暂停区 */
+  var ps = $("pausedSection");
+  if(ps){
+    if(paused.length === 0){
+      clear(ps);
+    }else{
+      mount(ps, el("div", { class:"done-sec" }, [
+        el("div", { class:"done-h" }, [
+          "已暂停",
+          el("span", { class:"cnt pause", text:String(paused.length) }),
+          el("span", { class:"tiny", style:{ textTransform:"none", letterSpacing:"0", fontWeight:"600" }, text:"不计入今日待打卡" })
+        ]),
+        el("div", { class:"goal-grid" }, paused.map(goalCard))
+      ]));
+    }
   }
 
   renderFocus(t);
@@ -2160,9 +2234,17 @@ function renderBoard(){
   if(S.goals.length === 0){
     mount(grid, el("div", { class:"empty", style:{ gridColumn:"1 / -1" }, text:"暂无目标，先去「今日」建一个。" }));
   }else{
-    var active = [], done = [];
-    S.goals.forEach(function(g){ if(isComplete(g)) done.push(g); else active.push(g); });
+    var active = [], done = [], paused = [];
+    S.goals.forEach(function(g){
+      if(isComplete(g)) done.push(g);
+      else if(g.paused) paused.push(g);
+      else active.push(g);
+    });
     var nodes = active.map(boardCard);
+    if(paused.length > 0){
+      nodes.push(el("div", { class:"sec-label" }, ["已暂停", el("span", { class:"dot", style:{ background:"var(--ink-4)" } }), String(paused.length)]));
+      paused.forEach(function(g){ nodes.push(boardCard(g)); });
+    }
     if(done.length > 0){
       nodes.push(el("div", { class:"sec-label" }, ["已完成", el("span", { class:"dot", style:{ background:"var(--green)" } }), String(done.length)]));
       done.forEach(function(g){ nodes.push(boardCard(g)); });
@@ -2207,11 +2289,11 @@ function boardCard(g){
     ])
   ]);
 
-  var card = el("div", { class:"bcard" + (isComplete(g) ? " is-done" : "") }, [
+  var card = el("div", { class:"bcard" + (isComplete(g) ? " is-done" : "") + (g.paused ? " is-paused" : "") }, [
     el("div", { class:"goal-top", style:{ marginBottom:"12px" } }, [
       el("span", { class:"gdot", style:{ background:g.color } }),
       el("span", { class:"gname", text:g.name }),
-      isComplete(g) ? el("span", { class:"badge ok", text:"已完成" }) : null
+      isComplete(g) ? el("span", { class:"badge ok", text:"已完成" }) : (g.paused ? el("span", { class:"badge pause", text:"已暂停" }) : null)
     ]),
     el("div", { class:"ring-row" }, [
       ring,
@@ -2224,6 +2306,8 @@ function boardCard(g){
   ]);
 
   card.appendChild(el("div", {class:"acts wide",style:{marginTop:"12px"}}, [
+    isComplete(g) ? null : el("button", {class:"btn btn-ghost btn-sm","data-pause":g.id,text:g.paused ? "恢复目标" : "暂停目标",
+      title:(g.paused ? "恢复" : "暂停") + "目标（仅限" + pauseWindowText() + " 调整时段）"}),
     el("button", {class:"btn btn-ghost btn-sm","data-edit":g.id,text:"编辑目标"}),
     el("button", {class:"btn btn-ghost btn-sm","data-default":g.id,text:"默认量 · " + (g.daily > 0 ? "自定义 " + trimNum(g.daily) : "自动")}),
     el("button", {class:"btn btn-ghost btn-sm","data-del":g.id,text:"删除目标"})
@@ -2264,7 +2348,7 @@ function renderBoardStats(){
   var box = $("boardStats");
   if(S.goals.length === 0){ clear(box); return; }
   var active = 0, fin = 0;
-  S.goals.forEach(function(g){ if(isComplete(g)) fin++; else active++; });
+  S.goals.forEach(function(g){ if(isComplete(g)) fin++; else if(!g.paused) active++; });
   var tmin = 0;
   S.logs.forEach(function(l){ tmin += (l.minutes || 0); });
   var minTxt = tmin >= 60 ? trimNum(Math.round(tmin/6)/10) + " 小时" : tmin + " 分钟";
@@ -2527,7 +2611,9 @@ function renderMine(){
   var summary = $("mineDataSummary");
   if(summary){
     var archiveNote = S.archived.length ? "（另有 " + S.archived.length + " 个在最近删除）" : "";
-    summary.textContent = "当前记录：" + S.goals.length + " 个目标" + archiveNote + " · "
+    var pausedN = S.goals.filter(function(g){ return !isComplete(g) && g.paused; }).length;
+    var pausedNote = pausedN ? "（其中 " + pausedN + " 个已暂停）" : "";
+    summary.textContent = "当前记录：" + S.goals.length + " 个目标" + pausedNote + archiveNote + " · "
       + (S.logs.length + S.archivedLogs.length) + " 条打卡 · " + Object.keys(S.notes || {}).length + " 篇周复盘";
   }
 }
@@ -2667,6 +2753,7 @@ var pendingCheckins = {};
 function doCheckin(gid, quick){
   var g = goalById(gid);
   if(!g || pendingCheckins[gid]) return;
+  if(g.paused){ toast("「" + g.name + "」已暂停，先恢复再打卡"); return; }
   var amt, mins, date;
 
   if(quick){
@@ -2785,7 +2872,7 @@ function saveGoal(){
     });
   }else{
     var ng = { id:uid("goal"), name:name, unit:unit, total:total, daily:daily, base:0, deadline:dl,
-      color:ui.color, obstacle:obstacle, plan:plan, createdAt:today(), seed:false, rowId:null };
+      color:ui.color, obstacle:obstacle, plan:plan, createdAt:today(), archived:false, paused:false, seed:false, rowId:null };
     sdkAddGoal(ng).then(function(){
       S.goals.push(ng);
       btn.disabled = false; clearForm(); closeModal(); refreshAll(); toast("已建目标「" + name + "」");
@@ -3234,6 +3321,30 @@ function bind(){
 
     var restore = hit("data-restore");
     if(restore){ restoreGoal(restore.getAttribute("data-restore")); return; }
+
+    var pz = hit("data-pause");
+    if(pz){
+      var pg = goalById(pz.getAttribute("data-pause"));
+      if(pg){
+        if(pauseWindow.allowed === false){
+          toast("暂停/恢复目标只能在" + pauseWindowText() + " 的调整时段进行");
+          return;
+        }
+        var nextPaused = !pg.paused;
+        pz.disabled = true;
+        sdkUpdateGoal(Object.assign({}, pg, { paused:nextPaused })).then(function(){
+          pg.paused = nextPaused;
+          cacheState();
+          refreshAll();
+          toast(nextPaused ? "已暂停「" + pg.name + "」，不计入今日待打卡" : "已恢复「" + pg.name + "」");
+        }).catch(function(err){
+          pz.disabled = false;
+          toast((err && err.message) ? err.message : "操作失败，请重试");
+        });
+      }
+      return;
+    }
+
     var def = hit("data-default");
     if(def){
       var dg = goalById(def.getAttribute("data-default"));
@@ -3399,6 +3510,8 @@ function boot(){
   bind();
   renderSync();
   renderBackupHint();
+  loadPauseWindow();
+  setInterval(loadPauseWindow, 60000);
   if(restoreCache()) refreshAll();
   // Refresh visible data after background phone sync; preserve unfinished forms.
   setInterval(function(){

@@ -90,6 +90,52 @@ try {
     Assert ($poolA.phoneGroup -eq 'phone-a' -and $poolB.phoneGroup -eq 'phone-b') 'Each pool keeps its own phone binding'
     Assert (-not $poolA.exhausted -and -not $poolB.exhausted) 'Independent pools must not exhaust each other'
 
+    # 手机格子上报：id 对上 phoneGroup 后必须带出冻结状态；用尽也要推导成冻结。
+    $freezeDir = Join-Path $env:TEMP ('afs-shared-freeze-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $freezeDir | Out-Null
+    try {
+        Write-AfsJson (Join-Path $freezeDir 'game-quota-config.json') @{
+            version = 4
+            enabled = $true
+            rules = @(
+                @{id='shared:unbound1'; type='shared'; name='未绑定格子'; dailyMinutes=60; processes=@('chrome'); shared=$true},
+                @{id='shared:bound222'; type='shared'; name='手机绑定格子'; dailyMinutes=60; processes=@('code'); shared=$true}
+            )
+        }
+        Write-AfsJson (Join-Path $freezeDir 'quota-lan-config.json') @{ enabled = $true; port = 8738; poolMinutes = 60 }
+        Write-AfsJson (Join-Path $freezeDir 'quota-lan-state.json') @{
+            date = $today
+            pools = @{
+                'shared:bound222' = @{
+                    phoneUsedSeconds = 120.0
+                    phoneGroup = 'phone-freeze'
+                    phoneApps = @(@{ name = 'Phone App F'; seconds = 120.0 })
+                    updatedAt = $now.ToString('o')
+                }
+            }
+            cells = @(
+                @{ id='phone-freeze'; title='手机格子 F'; minutes=60; usedSeconds=120.0; frozen=$true; frozenReason='按星期冻结'; apps=@(@{name='Phone App F'; seconds=120.0}) },
+                @{ id='phone-usedup'; title='手机格子 U'; minutes=60; usedSeconds=3600.0; apps=@() }
+            )
+        }
+        $freezeView = Get-AfsQuotaPoolView $freezeDir $now
+        $freezeQuota = Read-AfsJson -Path (Join-Path $freezeDir 'game-quota-config.json')
+        $freezeUsage = Get-AfsQuotaSharedUsage $freezeDir $now $freezeQuota.rules
+        Assert ($freezeView.pools[0].id -eq 'shared:bound222' -and $freezeView.pools[1].id -eq 'shared:unbound1') 'Bound phone cell is numbered before unbound rules'
+        Assert ($freezeView.pools[0].name -eq '跨设备格子 1' -and $freezeView.pools[1].name -eq '跨设备格子 2') 'Pool numbering follows the phone binding, not local rule order'
+        $frozenPool = @($freezeView.pools | Where-Object { $_.id -eq 'shared:bound222' })[0]
+        $unboundPool = @($freezeView.pools | Where-Object { $_.id -eq 'shared:unbound1' })[0]
+        Assert ($frozenPool.phoneCellFrozen -and $frozenPool.frozen -and $frozenPool.exhausted) 'Phone cell freeze must make the pool exhausted'
+        Assert ($frozenPool.phoneCellReason -eq '按星期冻结') 'Pool keeps the phone cell freeze reason'
+        Assert (-not $unboundPool.phoneCellFrozen -and -not $unboundPool.exhausted) 'Freeze must not leak into another pool'
+        Assert ($freezeUsage['shared:bound222'].frozen -eq $true -and $freezeUsage['shared:unbound1'].frozen -eq $false) 'Engine usage reports each pool freeze independently'
+        Assert ($freezeView.phoneCells[1].frozen -and $freezeView.phoneCells[1].frozenReason -eq '额度已用尽' -and $freezeView.phoneCells[1].exhausted) 'Exhausted phone cell derives a freeze with a reason'
+    }
+    finally {
+        Get-ChildItem -LiteralPath $freezeDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $freezeDir -Force -ErrorAction SilentlyContinue
+    }
+
     # Writing one pool must not erase the other.
     Write-AfsQuotaLanState -DataDir $dir -Now $now -PhoneUsedSeconds 90 -PhoneGroup 'phone-b2' -PoolId 'shared:test2222'
     $afterWrite = Read-AfsQuotaLanState $dir $now

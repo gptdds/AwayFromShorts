@@ -36,6 +36,7 @@ $files = @(
     'awayfromshorts.ps1',
     'game-quota.ps1',
     'quota-rules.ps1',
+    'browser-playback.ps1',
     'quota-ledger.ps1',
     'quota-lan.ps1',
     'register-game-quota-task.ps1',

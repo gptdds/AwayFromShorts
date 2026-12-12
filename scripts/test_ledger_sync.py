@@ -56,6 +56,18 @@ class LedgerSyncTest(unittest.TestCase):
         self.assertEqual(result['logs'][0]['分钟'], 12)
         self.assertEqual(result['notes'], local['notes'])
 
+    def test_paused_survives_phone_row_without_field(self):
+        base = [{'id': 'g', 'name': 'x', 'paused': True}]
+        local = [{'id': 'g', 'name': 'x', 'paused': True}]
+        remote = [{'id': 'g', 'name': 'x'}]
+        self.assertEqual(sync.merge_rows(local, remote, base), [{'id': 'g', 'name': 'x', 'paused': True}])
+
+    def test_paused_maps_between_local_and_ledger_fields(self):
+        local = {'goals': [{'id': 'L123', '目标ID': 'g', '目标名称': 'x', '总量': 10, '已暂停': True}], 'logs': []}
+        result, cloud = sync.merge(local, {'goals': [], 'recs': []})
+        self.assertTrue(result['goals'][0]['已暂停'])
+        self.assertTrue(cloud['goals'][0]['paused'])
+
     def test_missing_local_file_restores_instead_of_deleting_cloud(self):
         remote = {'goals': [{'id': 'g', 'name': 'keep'}], 'recs': []}
         with tempfile.TemporaryDirectory() as directory:

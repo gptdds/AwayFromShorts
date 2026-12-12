@@ -191,6 +191,86 @@ try {
     Check 'force uses window process list' ((@(Get-AfsProcessKillList -Config $forceCfg -State $fs) -join ',') -eq 'steam')
     Check 'force uses window site list' ((@(Get-AfsEffectiveBlockList -Config $forceCfg -State $fs -Field blockedSites) -join ',') -eq 'douyin.com')
 
+    # 00:00-00:00 = all day (users write this to mean a 24h block).
+    $allDay = Get-AfsDefaultConfig
+    $allDay.studyHold.enabled = $false
+    $allDay.force.enabled = $false
+    $allDay.schedule.days = @(1..7)
+    $allDay.schedule.windows = @(@{
+        start = '00:00'
+        end = '00:00'
+        blockedSites = @('douyin.com')
+        blockedProcesses = @('douyin')
+    })
+    foreach ($tm in @('2026-11-25T00:00:00','2026-11-25T12:00:00','2026-11-25T23:59:00')) {
+        $st = Get-AfsActiveState -Config $allDay -Now ([datetime]$tm)
+        Check ("all-day window active at $tm") ($st.active -and $st.reason -eq 'schedule' -and [int]$st.windowIndex -eq 0)
+    }
+    $stAllDay = Get-AfsActiveState -Config $allDay -Now ([datetime]'2026-11-25T12:00:00')
+    Check 'all-day window uses its site list' ((@(Get-AfsEffectiveBlockList -Config $allDay -State $stAllDay -Field blockedSites) -join ',') -eq 'douyin.com')
+    Check 'all-day window uses its process list' ((@(Get-AfsProcessKillList -Config $allDay -State $stAllDay) -join ',') -eq 'douyin')
+
+    # study-hold / manual block outside the schedule must still use the scheduled lists.
+    $holdCfg = Get-AfsDefaultConfig
+    $holdCfg.schedule.days = @(1..7)
+    $holdCfg.schedule.windows = @(
+        @{ start = '08:00'; end = '09:00'; blockedSites = @('douyin.com'); blockedProcesses = @('douyin') },
+        @{ start = '12:00'; end = '13:00'; blockedSites = @('tiktok.com'); blockedProcesses = @('tiktok') }
+    )
+    $holdState = @{ active = $true; reason = 'study-hold' }
+    Check 'study-hold falls back to scheduled sites' (
+        ((@(Get-AfsEffectiveBlockList -Config $holdCfg -State $holdState -Field blockedSites) | Sort-Object) -join ',') -eq 'douyin.com,tiktok.com')
+    Check 'study-hold falls back to scheduled processes' (
+        ((@(Get-AfsProcessKillList -Config $holdCfg -State $holdState) | Sort-Object) -join ',') -eq 'douyin,tiktok')
+    $manualState = @{ active = $true; reason = 'override-block' }
+    Check 'manual block falls back to scheduled sites' (
+        @(Get-AfsEffectiveBlockList -Config $holdCfg -State $manualState -Field blockedSites).Count -eq 2)
+    Check 'non-blocking state keeps an empty list' (
+        @(Get-AfsEffectiveBlockList -Config $holdCfg -State @{ active = $false; reason = 'time' } -Field blockedSites).Count -eq 0)
+
+    # study-hold only continues on a selected blocking weekday; Sunday is off.
+    $sundayCfg = @{
+        version = 1
+        enabled = $true
+        schedule = @{
+            days = @(1..6)
+            windows = @(@{
+                start = '23:00'
+                end = '01:00'
+                blockedSites = @('douyin.com')
+                blockedProcesses = @('douyin')
+            })
+        }
+        freeze = @{ enabled = $true }
+        blockWebsites = $true
+        whitelist = @{ sites = @(); processes = @() }
+        override = @{ mode = 'none'; until = $null }
+        force = @{ enabled = $false; until = $null; weekdays = @() }
+        studyHold = @{ enabled = $true }
+        browser = @{ urlBlock = $true; targets = @('chrome', 'edge') }
+        web = @{ port = 8737 }
+    }
+    $studyFlag = @{
+        date = (Get-Date).ToString('yyyy-MM-dd')
+        allDone = $false
+        active = 1
+        pending = 1
+        pendingNames = @('test-goal')
+        checkedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+        lastHitAt = ''
+    } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $tempDir 'study.flag'), $studyFlag,
+        (New-Object Text.UTF8Encoding($false)))
+    $sunday = Get-AfsActiveState -Config $sundayCfg -Now ([datetime]'2026-12-06T10:00:00')
+    Check 'Sunday not selected: study-hold does not block' (
+        (-not $sunday.active) -and $sunday.reason -eq 'weekday-off')
+    $saturday = Get-AfsActiveState -Config $sundayCfg -Now ([datetime]'2026-12-05T10:00:00')
+    Check 'Saturday selected: study-hold still blocks' (
+        $saturday.active -and $saturday.reason -eq 'study-hold')
+    $sundayEarly = Get-AfsActiveState -Config $sundayCfg -Now ([datetime]'2026-12-06T00:40:00')
+    Check 'Saturday cross-midnight window still applies on Sunday 00:40' (
+        $sundayEarly.active -and $sundayEarly.reason -eq 'schedule')
+
     # Cross-midnight ownership: Tuesday 00:30 belongs to Monday's 23:00-01:00 window.
     $cross = Get-AfsDefaultConfig
     $cross.schedule.days = @(1)
