@@ -1091,6 +1091,7 @@
         <h3>跨设备共享额度</h3>
         <p id="lanStatus">正在读取跨设备状态…</p>
         <div id="lanDetail" style="display:grid;gap:6px;margin:12px 0"></div>
+        <div id="lanPhoneCells" style="display:none;gap:6px;margin:12px 0"></div>
         <label><input type="checkbox" id="lanEnabled"> 启用跨设备共享（电脑是权威账本）</label>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px">
           <label>端口 <input id="lanPort" type="number" min="1024" max="65535" step="1" style="width:96px" aria-label="局域网端口"></label>
@@ -2063,6 +2064,44 @@ function lanPoolLine(v) {
   }
   return base;
 }
+function lanPhoneCellLabel(cell, index) {
+  const title = String(cell?.title || '').trim();
+  if (title) return title;
+  const names = (cell?.apps || [])
+    .filter(a => a && a.name && Number(a.seconds) >= 6)
+    .map(a => String(a.name));
+  return names.length ? names.join(' + ') : ('手机格子 ' + (index + 1));
+}
+function renderLanPhoneCells(view, pools) {
+  const box = document.getElementById('lanPhoneCells');
+  if (!box) return;
+  box.replaceChildren();
+  const bound = new Set((pools || []).map(p => p && p.phoneCellId).filter(Boolean).map(String));
+  const cells = (Array.isArray(view?.phoneCells) ? view.phoneCells : [])
+    .filter(cell => cell && !bound.has(String(cell.id || '')));
+  if (!cells.length) {
+    box.style.display = 'none';
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'note';
+  head.style.margin = '0';
+  head.textContent = '手机端其它限额格子（只读同步）';
+  box.append(head);
+  cells.forEach((cell, index) => {
+    const line = document.createElement('div');
+    line.style.cssText = 'margin:0;font-size:13px;color:var(--text2)';
+    const minutes = Math.max(0, Number(cell.minutes) || 0);
+    const state = cell.frozen
+      ? ' · 已冻结' + (cell.frozenReason ? '：' + cell.frozenReason : '')
+      : '';
+    line.textContent = lanPhoneCellLabel(cell, index) + '：' +
+      lanMinutes(cell.usedSeconds) + ' / ' + minutes + ' 分钟 · ' +
+      lanDetailText(cell.apps) + state;
+    box.append(line);
+  });
+  box.style.display = 'grid';
+}
 function renderQuotaPlayback(q) {
   const playback = q?.playback || null;
   const rules = new Map((quotaRules || []).map(rule => [quotaRuleId(rule), rule]));
@@ -2182,6 +2221,7 @@ function renderLan(info) {
   lanInfo = info;
   const cfg = info.config || {}, v = info.view || {};
   const pools = Array.isArray(v.pools) ? v.pools : [];
+  renderLanPhoneCells(v, pools);
   const anyOnline = pools.length ? pools.some(p => p.phoneOnline) : !!v.phoneOnline;
   const latestAt = pools.map(p => p.phoneAt).filter(Boolean).sort().pop() || v.phoneAt;
   const st = document.getElementById('lanStatus');
